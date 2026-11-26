@@ -1,0 +1,16 @@
+{
+  "name": "f1-rb22-exploded-viewer",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -p 9797",
+    "build": "next build",
+    "start": "next start -p 9797"
+  },
+  "dependencies": {
+    "next": "^15.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "three": "^0.172.0"
+  }
+}
