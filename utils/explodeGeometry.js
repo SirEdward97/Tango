@@ -72,6 +72,12 @@ function preparePartMaterial(srcMat, maxAnisotropy = 8, forceDoubleSide = false)
     mat.userData.baseEmissive = mat.emissive.clone();
     mat.userData.baseEmissiveIntensity = mat.emissiveIntensity ?? 1;
   }
+  mat.userData.baseProps = {
+    transparent: !!mat.transparent,
+    opacity: mat.opacity ?? 1,
+    depthWrite: mat.depthWrite ?? true,
+    wireframe: !!mat.wireframe,
+  };
   return mat;
 }
 
@@ -187,10 +193,25 @@ export function prepareSeparatedMeshes(rootModel, maxAnisotropy = 8) {
     parts.push(partData);
   });
 
+  const sampleVerts = [];
+  rootModel.traverse((c) => {
+    if (c.isMesh && c.geometry?.attributes?.position) {
+      const p = c.geometry.attributes.position;
+      const step = Math.max(1, Math.floor(p.count / 200));
+      const v = new THREE.Vector3();
+      for (let i = 0; i < p.count; i += step) {
+        v.fromBufferAttribute(p, i).applyMatrix4(c.matrixWorld);
+        sampleVerts.push(v.x, v.y, v.z);
+      }
+    }
+  });
+  const orient = detectVehicleOrientation(carBox, sampleVerts);
+
   return {
     container: rootModel,
     parts,
     carBox,
+    orient,
     mode: "separated-traverse",
   };
 }
@@ -740,6 +761,7 @@ export function splitAndPrepareFusedModel(rootModel, maxAnisotropy = 8) {
     container,
     parts,
     carBox: globalBox,
+    orient,
     mode: sourceMeshes.length === 1 ? "single-mesh-auto-split" : "merged-materials-auto-split",
   };
 }
