@@ -7,16 +7,20 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { buildExplodedVehicle } from "@/utils/explodeGeometry";
+import { buildF1PowerUnit2026 } from "@/utils/buildF1PowerUnit2026";
 import {
   CATEGORY_FILTERS,
+  PU_CATEGORY_FILTERS,
   ENGINEERING_GROUPS,
+  PU_ENGINEERING_GROUPS,
+  BODYWORK_SHROUD_IDS,
   matchCategoryFilter,
   matchEngineeringGroup,
   getPartTelemetryProfile,
 } from "@/utils/f1TelemetryProfiles";
 import GrainyMonochromeLight from "@/components/GrainyMonochromeLight";
 
-const CAMERA_PRESETS = [
+const CAR_CAMERA_PRESETS = [
   { id: "iso", label: "ISO 3/4" },
   { id: "front", label: "FRONTAL" },
   { id: "cockpit", label: "CABINA" },
@@ -25,46 +29,58 @@ const CAMERA_PRESETS = [
   { id: "top", label: "PLANTA" },
 ];
 
+const PU_CAMERA_PRESETS = [
+  { id: "iso", label: "ISO MOTOR" },
+  { id: "front", label: "ERS / FRENTE" },
+  { id: "cockpit", label: "VALLE V90°" },
+  { id: "side", label: "PERFIL C5" },
+  { id: "rear", label: "TURBO / ESC." },
+  { id: "top", label: "PLANTA PU" },
+];
+
+const ASSEMBLY_MODES = [
+  { id: "combined", label: "AUTO + MOTOR C5" },
+  { id: "engine", label: "BANCO MOTOR C5" },
+  { id: "chassis", label: "SOLO CHASIS" },
+];
+
 /**
- * Construye una jaula perimetral de metrología FIA / túnel de viento en la cota del suelo (THREE.LineSegments).
+ * Construye una jaula perimetral de metrología FIA en la cota del suelo (THREE.LineSegments).
  */
-function createFloorDatumCage(carBox, isLightStage) {
-  const padX = (carBox.max.x - carBox.min.x) * 0.12;
-  const padZ = (carBox.max.z - carBox.min.z) * 0.1;
-  const minX = carBox.min.x - padX;
-  const maxX = carBox.max.x + padX;
-  const minZ = carBox.min.z - padZ;
-  const maxZ = carBox.max.z + padZ;
+function createFloorDatumCage(targetBox, floorY, isLightStage) {
+  const spanX = Math.max(targetBox.max.x - targetBox.min.x, 0.4);
+  const spanZ = Math.max(targetBox.max.z - targetBox.min.z, 0.4);
+  const padX = spanX * 0.14;
+  const padZ = spanZ * 0.12;
+  const minX = targetBox.min.x - padX;
+  const maxX = targetBox.max.x + padX;
+  const minZ = targetBox.min.z - padZ;
+  const maxZ = targetBox.max.z + padZ;
   const cx = (minX + maxX) * 0.5;
   const cz = (minZ + maxZ) * 0.5;
-  const y = carBox.min.y + 0.004;
+  const y = floorY + 0.004;
 
   const tickX = (maxX - minX) * 0.14;
   const tickZ = (maxZ - minZ) * 0.14;
+  const postH = Math.min(0.18, Math.max(spanX, spanZ) * 0.06);
 
   const pts = [
-    // Esquina minX, minZ
     minX, y, minZ, minX + tickX, y, minZ,
     minX, y, minZ, minX, y, minZ + tickZ,
-    // Esquina maxX, minZ
     maxX, y, minZ, maxX - tickX, y, minZ,
     maxX, y, minZ, maxX, y, minZ + tickZ,
-    // Esquina minX, maxZ
     minX, y, maxZ, minX + tickX, y, maxZ,
     minX, y, maxZ, minX, y, maxZ - tickZ,
-    // Esquina maxX, maxZ
     maxX, y, maxZ, maxX - tickX, y, maxZ,
     maxX, y, maxZ, maxX, y, maxZ - tickZ,
-    // Ejes centrales de simetría
     cx, y, minZ - padZ * 0.45, cx, y, minZ + tickZ * 0.6,
     cx, y, maxZ - tickZ * 0.6, cx, y, maxZ + padZ * 0.45,
     minX - padX * 0.45, y, cz, minX + tickX * 0.6, y, cz,
     maxX - tickX * 0.6, y, cz, maxX + padX * 0.45, y, cz,
-    // Cotas verticales esquineras sutiles
-    minX, y, minZ, minX, y + 0.18, minZ,
-    maxX, y, minZ, maxX, y + 0.18, minZ,
-    minX, y, maxZ, minX, y + 0.18, maxZ,
-    maxX, y, maxZ, maxX, y + 0.18, maxZ,
+    minX, y, minZ, minX, y + postH, minZ,
+    maxX, y, minZ, maxX, y + postH, minZ,
+    minX, y, maxZ, minX, y + postH, maxZ,
+    maxX, y, maxZ, maxX, y + postH, maxZ,
   ];
 
   const geo = new THREE.BufferGeometry();
@@ -72,13 +88,13 @@ function createFloorDatumCage(carBox, isLightStage) {
   const mat = new THREE.LineBasicMaterial({
     color: isLightStage ? 0x595959 : 0x6e6e6e,
     transparent: true,
-    opacity: 0.75,
+    opacity: 0.78,
   });
   return new THREE.LineSegments(geo, mat);
 }
 
 /**
- * Calcula los 6 ángulos de cámara de ingeniería normalizados respecto a la orientación real del vehículo.
+ * Calcula los 6 ángulos de cámara de ingeniería para el monoplaza completo.
  */
 function buildCameraPresetMap(carBox, orient) {
   const size = new THREE.Vector3();
@@ -96,8 +112,8 @@ function buildCameraPresetMap(carBox, orient) {
       : new THREE.Vector3(frontSign, 0, 0);
   const rightVec =
     longAxis === "z"
-      ? new THREE.Vector3(frontSign, 0, 0)
-      : new THREE.Vector3(0, 0, -frontSign);
+      ? new THREE.Vector3(-frontSign, 0, 0)
+      : new THREE.Vector3(0, 0, frontSign);
   const upVec = new THREE.Vector3(0, 1, 0);
 
   const baseTarget = center.clone().addScaledVector(upVec, size.y * 0.1);
@@ -125,13 +141,13 @@ function buildCameraPresetMap(carBox, orient) {
     cockpit: {
       pos: center
         .clone()
-        .addScaledVector(frontVec, maxDim * 0.28)
+        .addScaledVector(frontVec, maxDim * 0.24)
         .addScaledVector(rightVec, -maxDim * 0.44)
-        .addScaledVector(upVec, size.y * 1.28),
+        .addScaledVector(upVec, size.y * 1.24),
       target: center
         .clone()
-        .addScaledVector(frontVec, maxDim * 0.06)
-        .addScaledVector(upVec, size.y * 0.28),
+        .addScaledVector(frontVec, -maxDim * 0.08)
+        .addScaledVector(upVec, size.y * 0.24),
     },
     side: {
       pos: center
@@ -162,16 +178,89 @@ function buildCameraPresetMap(carBox, orient) {
 }
 
 /**
- * Sincroniza de forma limpia y determinista los materiales PBR (Rayos X, Wireframe, Selección y Hover).
+ * Calcula 6 ángulos macro específicos para el Banco de Ensayo de la Unidad de Potencia FIA 2026 (Art. C5).
+ */
+function buildPuCameraPresetMap(puBox, orient) {
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  puBox.getSize(size);
+  puBox.getCenter(center);
+
+  const maxDim = Math.max(size.x, size.y, size.z, 0.8);
+  const longAxis = orient?.longAxis || "z";
+  const frontSign = orient?.frontSign || 1;
+
+  const frontVec =
+    longAxis === "z"
+      ? new THREE.Vector3(0, 0, frontSign)
+      : new THREE.Vector3(frontSign, 0, 0);
+  const upVec = new THREE.Vector3(0, 1, 0);
+  // Derecha del piloto (+Y_FIA)
+  const rightVec = new THREE.Vector3().crossVectors(frontVec, upVec).normalize();
+
+  return {
+    iso: {
+      pos: center
+        .clone()
+        .addScaledVector(frontVec, maxDim * 0.92)
+        .addScaledVector(rightVec, -maxDim * 1.02)
+        .addScaledVector(upVec, maxDim * 0.56),
+      target: center.clone().addScaledVector(upVec, size.y * 0.06),
+    },
+    front: {
+      pos: center
+        .clone()
+        .addScaledVector(frontVec, maxDim * 1.24)
+        .addScaledVector(rightVec, -maxDim * 0.26)
+        .addScaledVector(upVec, maxDim * 0.38),
+      target: center.clone().addScaledVector(frontVec, maxDim * 0.12),
+    },
+    cockpit: {
+      pos: center
+        .clone()
+        .addScaledVector(frontVec, maxDim * 0.34)
+        .addScaledVector(rightVec, -maxDim * 0.62)
+        .addScaledVector(upVec, maxDim * 0.86),
+      target: center.clone().addScaledVector(upVec, size.y * 0.16),
+    },
+    side: {
+      pos: center
+        .clone()
+        .addScaledVector(rightVec, -maxDim * 1.38)
+        .addScaledVector(upVec, maxDim * 0.28),
+      target: center.clone(),
+    },
+    rear: {
+      pos: center
+        .clone()
+        .addScaledVector(frontVec, -maxDim * 1.18)
+        .addScaledVector(rightVec, maxDim * 0.64)
+        .addScaledVector(upVec, maxDim * 0.46),
+      target: center.clone().addScaledVector(frontVec, -maxDim * 0.14),
+    },
+    top: {
+      pos: center
+        .clone()
+        .addScaledVector(upVec, maxDim * 1.62)
+        .addScaledVector(frontVec, -maxDim * 0.04),
+      target: center.clone(),
+    },
+  };
+}
+
+/**
+ * Sincroniza de forma determinista visibilidad, modo de ensamblaje, Capó Rayos X, Wireframe, Selección y Hover.
  */
 function applyMaterialStates(
   parts,
   {
+    assemblyMode,
     selectedPartId,
     hoveredPartId,
     isolateSelected,
     activeGroup,
     globalXray,
+    capoXray,
     wireframeMode,
     hiddenIds,
     stageTheme,
@@ -182,9 +271,16 @@ function applyMaterialStates(
 
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
-    const isHidden = hiddenIds.has(p.id);
+    const hiddenByMode =
+      (assemblyMode === "engine" && !p.isPowerUnit) ||
+      (assemblyMode === "chassis" && !!p.isPowerUnit);
+    const isHidden = hiddenByMode || hiddenIds.has(p.id);
+
     p.mesh.visible = !isHidden;
-    if (isHidden) continue;
+    if (isHidden) {
+      p.isGhost = false;
+      continue;
+    }
 
     let isGhost = false;
     if (hasGroupIsolation) {
@@ -193,7 +289,11 @@ function applyMaterialStates(
       isGhost = p.id !== selectedPartId;
     } else if (globalXray) {
       isGhost = p.id !== selectedPartId && p.id !== hoveredPartId;
+    } else if (assemblyMode === "combined" && capoXray) {
+      isGhost = !p.isPowerUnit && BODYWORK_SHROUD_IDS.has(p.id) && p.id !== selectedPartId;
     }
+
+    p.isGhost = isGhost;
 
     const isSelected = p.id === selectedPartId;
     const isHovered = p.id === hoveredPartId;
@@ -212,9 +312,13 @@ function applyMaterialStates(
 
       if (isGhost) {
         m.transparent = true;
-        m.opacity = globalXray && !hasGroupIsolation && !hasPartIsolation
-          ? (stageTheme === "light" ? 0.24 : 0.2)
-          : (stageTheme === "light" ? 0.14 : 0.1);
+        if (assemblyMode === "combined" && capoXray && !hasGroupIsolation && !hasPartIsolation && !globalXray) {
+          m.opacity = stageTheme === "light" ? 0.19 : 0.15;
+        } else if (globalXray && !hasGroupIsolation && !hasPartIsolation) {
+          m.opacity = stageTheme === "light" ? 0.24 : 0.2;
+        } else {
+          m.opacity = stageTheme === "light" ? 0.13 : 0.09;
+        }
         m.depthWrite = false;
       } else {
         m.transparent = base.transparent;
@@ -254,18 +358,27 @@ export default function F1ExplodedViewer({
     controls: null,
     floorMesh: null,
     gridHelper: null,
-    datumCage: null,
+    carDatumCage: null,
+    puDatumCage: null,
     parts: [],
     orient: null,
     carBox: null,
-    presets: null,
+    puBox: null,
+    mmScale: 0.001,
+    carPresets: null,
+    puPresets: null,
     vehicleRoot: null,
+    puRoot: null,
     guideLines: null,
     hoverBoxHelper: null,
     selectedBoxHelper: null,
     hoveredMesh: null,
+    assemblyMode: "combined",
+    linkPuExplode: true,
     targetProgress: 0,
     currentProgress: 0,
+    puTargetProgress: 0,
+    puCurrentProgress: 0,
     autoCycle: false,
     cyclePhase: 0,
     autoOrbit: false,
@@ -289,15 +402,25 @@ export default function F1ExplodedViewer({
   const [partsList, setPartsList] = useState([]);
   const [modelStats, setModelStats] = useState({
     partsCount: 0,
+    carPartsCount: 0,
+    puPartsCount: 0,
     totalTriangles: 0,
+    puTriangles: 0,
     mode: "",
     carDims: { length: 0, width: 0, height: 0 },
+    puDimsMm: { length: 1704, width: 942, height: 516 },
   });
 
   // Workbench UI & 3D state
-  const [stageTheme, setStageTheme] = useState("dark"); // "dark" (Stage Black) | "light" (Drafting White)
+  const [stageTheme, setStageTheme] = useState("dark");
+  const [assemblyMode, setAssemblyMode] = useState("combined"); // "combined" | "engine" | "chassis"
   const [activeCamera, setActiveCamera] = useState("iso");
+
+  // Explosion sliders (Chassis + Power Unit C5)
   const [sliderValue, setSliderValue] = useState(0);
+  const [puSliderValue, setPuSliderValue] = useState(0);
+  const [linkPuExplode, setLinkPuExplode] = useState(true);
+
   const [autoCycle, setAutoCycle] = useState(false);
   const [autoOrbit, setAutoOrbit] = useState(false);
 
@@ -305,6 +428,7 @@ export default function F1ExplodedViewer({
   const [showDatumCage, setShowDatumCage] = useState(true);
   const [wireframeMode, setWireframeMode] = useState(false);
   const [globalXray, setGlobalXray] = useState(false);
+  const [capoXray, setCapoXray] = useState(true); // Muestra el motor C5 integrado bajo carrocería traslúcida al iniciar
   const [isolateSelected, setIsolateSelected] = useState(false);
   const [activeGroup, setActiveGroup] = useState(null);
 
@@ -326,6 +450,13 @@ export default function F1ExplodedViewer({
 
   const cleanMode = !leftOpen && !rightOpen;
 
+  const activeCameraPresets =
+    assemblyMode === "engine" ? PU_CAMERA_PRESETS : CAR_CAMERA_PRESETS;
+  const activeCategoryTabs =
+    assemblyMode === "engine" ? PU_CATEGORY_FILTERS : CATEGORY_FILTERS;
+  const activeEngineeringGroups =
+    assemblyMode === "engine" ? PU_ENGINEERING_GROUPS : ENGINEERING_GROUPS;
+
   const selectedPart = useMemo(
     () => partsList.find((p) => p.id === selectedPartId) || null,
     [partsList, selectedPartId]
@@ -341,20 +472,36 @@ export default function F1ExplodedViewer({
     [selectedPart]
   );
 
+  const modeScopedParts = useMemo(() => {
+    if (assemblyMode === "engine") return partsList.filter((p) => p.isPowerUnit);
+    if (assemblyMode === "chassis") return partsList.filter((p) => !p.isPowerUnit);
+    return partsList;
+  }, [partsList, assemblyMode]);
+
   const filteredParts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return partsList.filter((p) => {
+    return modeScopedParts.filter((p) => {
       if (!matchCategoryFilter(p, categoryFilter)) return false;
       if (!q) return true;
+      const regArt = (p.fiaRegulation?.article || "").toLowerCase();
       return (
         p.name.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
-        p.id.toLowerCase().includes(q)
+        p.id.toLowerCase().includes(q) ||
+        regArt.includes(q)
       );
     });
-  }, [partsList, categoryFilter, searchQuery]);
+  }, [modeScopedParts, categoryFilter, searchQuery]);
 
   // Sync mutable refs for 60fps animation loop
+  useEffect(() => {
+    engineRef.current.assemblyMode = assemblyMode;
+  }, [assemblyMode]);
+
+  useEffect(() => {
+    engineRef.current.linkPuExplode = linkPuExplode;
+  }, [linkPuExplode]);
+
   useEffect(() => {
     engineRef.current.autoCycle = autoCycle;
   }, [autoCycle]);
@@ -379,24 +526,33 @@ export default function F1ExplodedViewer({
     engineRef.current.axisMult = axisMult;
   }, [axisMult]);
 
-  // Sync material states whenever selection, hover, isolation, wireframe, hidden parts or theme change
+  // Sync material states & datum cages whenever mode, selection, hover, X-ray or theme change
   useEffect(() => {
     const state = engineRef.current;
     if (!state.parts.length) return;
     applyMaterialStates(state.parts, {
+      assemblyMode,
       selectedPartId,
       hoveredPartId,
       isolateSelected,
       activeGroup,
       globalXray,
+      capoXray,
       wireframeMode,
       hiddenIds,
       stageTheme,
     });
 
+    if (state.carDatumCage) {
+      state.carDatumCage.visible = showDatumCage && assemblyMode !== "engine";
+    }
+    if (state.puDatumCage) {
+      state.puDatumCage.visible = showDatumCage && assemblyMode === "engine";
+    }
+
     if (state.selectedBoxHelper) {
       const sel = state.parts.find((p) => p.id === selectedPartId);
-      if (sel && !hiddenIds.has(sel.id)) {
+      if (sel && sel.mesh.visible) {
         state.selectedBoxHelper.box.setFromObject(sel.mesh);
         state.selectedBoxHelper.visible = true;
       } else {
@@ -405,14 +561,17 @@ export default function F1ExplodedViewer({
     }
   }, [
     partsList,
+    assemblyMode,
     selectedPartId,
     hoveredPartId,
     isolateSelected,
     activeGroup,
     globalXray,
+    capoXray,
     wireframeMode,
     hiddenIds,
     stageTheme,
+    showDatumCage,
   ]);
 
   // Sync Stage Black vs Drafting White 3D environment in 0ms
@@ -451,26 +610,26 @@ export default function F1ExplodedViewer({
       state.gridHelper = nextGrid;
     }
 
-    if (state.datumCage) {
-      state.datumCage.material.color.setHex(isLight ? 0x595959 : 0x767676);
+    if (state.carDatumCage) {
+      state.carDatumCage.material.color.setHex(isLight ? 0x595959 : 0x767676);
+    }
+    if (state.puDatumCage) {
+      state.puDatumCage.material.color.setHex(isLight ? 0x595959 : 0x767676);
     }
   }, [stageTheme]);
 
-  // Sync guide lines & datum cage visibility
+  // Sync guide lines visibility
   useEffect(() => {
     const gl = engineRef.current.guideLines;
     if (gl) gl.visible = showGuides;
   }, [showGuides]);
 
-  useEffect(() => {
-    const dc = engineRef.current.datumCage;
-    if (dc) dc.visible = showDatumCage;
-  }, [showDatumCage]);
-
   // Camera fly-to helpers
-  const flyToPreset = useCallback((presetId) => {
+  const flyToPreset = useCallback((presetId, explicitMode = null) => {
     const state = engineRef.current;
-    const preset = state.presets?.[presetId];
+    const mode = explicitMode || state.assemblyMode;
+    const presetBank = mode === "engine" ? state.puPresets : state.carPresets;
+    const preset = presetBank?.[presetId];
     if (!preset) return;
     setActiveCamera(presetId);
     state.camAnim.pos.copy(preset.pos);
@@ -488,25 +647,56 @@ export default function F1ExplodedViewer({
     worldBox.getCenter(pCenter);
     worldBox.getSize(pSize);
 
-    const partSpan = Math.max(pSize.x, pSize.y, pSize.z, 0.35);
-    const carCenter = state.orient?.center || new THREE.Vector3(0, 0.4, 0);
-
-    // Outward vector from car center toward the component for an unobstructed angle
-    const outDir = pCenter.clone().sub(carCenter);
-    if (outDir.lengthSq() < 0.04) {
-      outDir.set(-0.7, 0.55, 0.85);
+    const partSpan = Math.max(pSize.x, pSize.y, pSize.z, 0.16);
+    const refCenter = new THREE.Vector3();
+    if (state.assemblyMode === "engine" && state.puBox) {
+      state.puBox.getCenter(refCenter);
+    } else if (state.orient?.center) {
+      refCenter.copy(state.orient.center);
+    } else {
+      refCenter.set(0, 0.35, 0);
     }
-    outDir.y = Math.max(outDir.y, 0.36);
+
+    const outDir = pCenter.clone().sub(refCenter);
+    if (outDir.lengthSq() < 0.015) {
+      outDir.set(-0.75, 0.52, 0.82);
+    }
+    outDir.y = Math.max(outDir.y, 0.35);
     outDir.normalize();
 
-    const dist = Math.max(partSpan * 2.35, 1.85);
+    const minFocusDist = part.isPowerUnit ? 0.56 : 1.45;
+    const dist = Math.max(partSpan * 2.3, minFocusDist);
     state.camAnim.target.copy(pCenter);
     state.camAnim.pos.copy(pCenter).addScaledVector(outDir, dist);
     state.camAnim.active = true;
     setActiveCamera("");
   }, []);
 
-  // Initialize Three.js WebGL stage, studio lighting, controls & raycasting
+  // Switch between AUTO + MOTOR C5, BANCO MOTOR C5, and SOLO CHASIS
+  const handleSwitchAssemblyMode = useCallback(
+    (nextMode) => {
+      setAssemblyMode(nextMode);
+      engineRef.current.assemblyMode = nextMode;
+      setCategoryFilter("ALL");
+      setActiveGroup(null);
+      setIsolateSelected(false);
+
+      // Clear selection if current part belongs to hidden layer
+      if (selectedPart) {
+        if (
+          (nextMode === "engine" && !selectedPart.isPowerUnit) ||
+          (nextMode === "chassis" && selectedPart.isPowerUnit)
+        ) {
+          setSelectedPartId(null);
+        }
+      }
+
+      flyToPreset("iso", nextMode);
+    },
+    [selectedPart, flyToPreset]
+  );
+
+  // Initialize Three.js WebGL stage, studio lighting, controls & X-Ray-aware raycasting
   useEffect(() => {
     const containerEl = mountRef.current;
     if (!containerEl) return;
@@ -520,7 +710,7 @@ export default function F1ExplodedViewer({
     const width = containerEl.clientWidth || window.innerWidth;
     const height = containerEl.clientHeight || window.innerHeight - 65;
 
-    const camera = new THREE.PerspectiveCamera(38, width / height, 0.05, 160);
+    const camera = new THREE.PerspectiveCamera(38, width / height, 0.02, 160);
     camera.position.set(-4.6, 2.2, 5.2);
 
     const renderer = new THREE.WebGLRenderer({
@@ -558,7 +748,7 @@ export default function F1ExplodedViewer({
     keyLight.shadow.bias = -0.0004;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xeaeaea, 0.8);
+    const rimLight = new THREE.DirectionalLight(0xeaeaea, 0.85);
     rimLight.position.set(7.5, 4.5, -8.5);
     scene.add(rimLight);
 
@@ -584,7 +774,7 @@ export default function F1ExplodedViewer({
     controls.enableDamping = true;
     controls.dampingFactor = 0.065;
     controls.maxPolarAngle = Math.PI * 0.494;
-    controls.minDistance = 1.25;
+    controls.minDistance = 0.32;
     controls.maxDistance = 22;
     controls.target.set(0, 0.55, 0.15);
     controls.update();
@@ -617,6 +807,16 @@ export default function F1ExplodedViewer({
     let downX = 0;
     let downY = 0;
 
+    // Prioriza piezas sólidas visibles detrás de cubiertas fantasma (Rayos X / Capó Traslúcido)
+    const pickBestHit = (hits) => {
+      if (!hits.length) return null;
+      for (let i = 0; i < hits.length; i++) {
+        const info = hits[i].object?.userData?.partInfo;
+        if (info && !info.isGhost) return hits[i];
+      }
+      return hits[0];
+    };
+
     const getVisibleHitPart = (clientX, clientY) => {
       const rect = renderer.domElement.getBoundingClientRect();
       const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -626,14 +826,14 @@ export default function F1ExplodedViewer({
         .filter((p) => p.mesh.visible)
         .map((p) => p.mesh);
       const hits = raycaster.intersectObjects(visibleMeshes, false);
-      return hits.length > 0 ? hits[0].object?.userData?.partInfo || null : null;
+      const best = pickBestHit(hits);
+      return best ? best.object?.userData?.partInfo || null : null;
     };
 
     const onPointerDown = (e) => {
       downX = e.clientX;
       downY = e.clientY;
       isOrbitDragging = false;
-      // Release automated camera glide on manual interaction
       state.camAnim.active = false;
     };
 
@@ -652,7 +852,7 @@ export default function F1ExplodedViewer({
       pointerInside = true;
 
       if (tooltipRef.current) {
-        const tx = Math.min(e.clientX - rect.left + 18, Math.max(12, rect.width - 300));
+        const tx = Math.min(e.clientX - rect.left + 18, Math.max(12, rect.width - 310));
         const ty = Math.max(e.clientY - rect.top - 22, 54);
         tooltipRef.current.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
       }
@@ -717,23 +917,48 @@ export default function F1ExplodedViewer({
     const animate = (now) => {
       animFrameId = requestAnimationFrame(animate);
 
-      // Automatic sinusoidal assembly/disassembly cycle when toggled ON
+      // Automatic sinusoidal assembly/disassembly cycle
       if (state.autoCycle) {
         state.cyclePhase += 0.011;
         const wave = (1 - Math.cos(state.cyclePhase)) * 0.5;
-        state.targetProgress = wave;
-        if (now - lastSliderSync > 60) {
-          lastSliderSync = now;
-          setSliderValue(Math.round(wave * 100));
+        if (state.assemblyMode === "engine") {
+          state.puTargetProgress = wave;
+          if (now - lastSliderSync > 60) {
+            lastSliderSync = now;
+            setPuSliderValue(Math.round(wave * 100));
+          }
+        } else if (state.assemblyMode === "chassis") {
+          state.targetProgress = wave;
+          if (now - lastSliderSync > 60) {
+            lastSliderSync = now;
+            setSliderValue(Math.round(wave * 100));
+          }
+        } else {
+          state.targetProgress = wave;
+          if (state.linkPuExplode) {
+            state.puTargetProgress = wave;
+          }
+          if (now - lastSliderSync > 60) {
+            lastSliderSync = now;
+            const pct = Math.round(wave * 100);
+            setSliderValue(pct);
+            if (state.linkPuExplode) setPuSliderValue(pct);
+          }
         }
       }
 
-      // Smooth master progress interpolation
-      const diff = Math.abs(state.targetProgress - state.currentProgress);
+      // Smooth progress interpolation (Chassis & Power Unit C5)
+      const diffCar = Math.abs(state.targetProgress - state.currentProgress);
       state.currentProgress =
-        diff > 0.0002
+        diffCar > 0.0002
           ? THREE.MathUtils.lerp(state.currentProgress, state.targetProgress, 0.085)
           : state.targetProgress;
+
+      const diffPu = Math.abs(state.puTargetProgress - state.puCurrentProgress);
+      state.puCurrentProgress =
+        diffPu > 0.0002
+          ? THREE.MathUtils.lerp(state.puCurrentProgress, state.puTargetProgress, 0.085)
+          : state.puTargetProgress;
 
       // Smooth cinematic camera fly-to interpolation
       if (state.camAnim.active) {
@@ -753,13 +978,22 @@ export default function F1ExplodedViewer({
       if (parts.length > 0) {
         const guideAttr = state.guideLines?.geometry?.attributes?.position;
         const longAxis = state.orient?.longAxis || "z";
-        const minFloorY = (state.orient?.minY ?? 0) + 0.05;
+        const minFloorY = (state.orient?.minY ?? 0) + 0.045;
         const { radial, vertical, longitudinal } = state.axisMult;
-        let maxLocalT = state.currentProgress;
+        let maxLocalT = 0;
 
         for (let i = 0; i < parts.length; i++) {
           const p = parts[i];
-          const targetPartT = state.detachedSet.has(p.id) ? 1 : state.currentProgress;
+          if (!p.mesh.visible) {
+            if (guideAttr) {
+              guideAttr.setXYZ(i * 2, p.worldOrigin.x, p.worldOrigin.y, p.worldOrigin.z);
+              guideAttr.setXYZ(i * 2 + 1, p.worldOrigin.x, p.worldOrigin.y, p.worldOrigin.z);
+            }
+            continue;
+          }
+
+          const baseProgress = p.isPowerUnit ? state.puCurrentProgress : state.currentProgress;
+          const targetPartT = state.detachedSet.has(p.id) ? 1 : baseProgress;
           const curPartT = p.currentT ?? 0;
           const nextPartT =
             Math.abs(targetPartT - curPartT) > 0.0002
@@ -768,9 +1002,15 @@ export default function F1ExplodedViewer({
           p.currentT = nextPartT;
           if (nextPartT > maxLocalT) maxLocalT = nextPartT;
 
-          const dx = p.explodedPos.x - p.originalPos.x;
-          const dy = p.explodedPos.y - p.originalPos.y;
-          const dz = p.explodedPos.z - p.originalPos.z;
+          const targetPos = p.isPowerUnit
+            ? state.assemblyMode === "engine"
+              ? p.explodedPosBench
+              : p.explodedPosCar
+            : p.explodedPos;
+
+          const dx = targetPos.x - p.originalPos.x;
+          const dy = targetPos.y - p.originalPos.y;
+          const dz = targetPos.z - p.originalPos.z;
 
           const multX = longAxis === "z" ? radial : longitudinal;
           const multZ = longAxis === "z" ? longitudinal : radial;
@@ -798,7 +1038,7 @@ export default function F1ExplodedViewer({
 
         if (guideAttr) {
           guideAttr.needsUpdate = true;
-          state.guideLines.material.opacity = Math.min(0.68, maxLocalT * 0.62);
+          state.guideLines.material.opacity = Math.min(0.72, maxLocalT * 0.65);
         }
 
         if (state.selectedBoxHelper?.visible && state.selectedPartId) {
@@ -809,12 +1049,13 @@ export default function F1ExplodedViewer({
         }
       }
 
-      // Interactive pointer raycasting
+      // Interactive X-Ray-aware pointer raycasting
       if (pointerInside && !isOrbitDragging && parts.length > 0) {
         raycaster.setFromCamera(pointerNDC, camera);
         const visibleMeshes = parts.filter((p) => p.mesh.visible).map((p) => p.mesh);
         const hits = raycaster.intersectObjects(visibleMeshes, false);
-        const hitMesh = hits.length > 0 ? hits[0].object : null;
+        const best = pickBestHit(hits);
+        const hitMesh = best ? best.object : null;
 
         if (hitMesh !== state.hoveredMesh) {
           state.hoveredMesh = hitMesh;
@@ -861,7 +1102,7 @@ export default function F1ExplodedViewer({
     };
   }, [focusOnPart]);
 
-  // Load .glb model and construct segmented vehicle
+  // Load .glb model and construct segmented vehicle + FIA 2026 C5 Power Unit
   useEffect(() => {
     const state = engineRef.current;
     if (!state.scene || !state.renderer) return;
@@ -881,17 +1122,27 @@ export default function F1ExplodedViewer({
       state.scene.remove(state.vehicleRoot);
       state.vehicleRoot = null;
     }
+    if (state.puRoot) {
+      state.scene.remove(state.puRoot);
+      state.puRoot = null;
+    }
     if (state.guideLines) {
       state.scene.remove(state.guideLines);
       state.guideLines.geometry.dispose();
       state.guideLines.material.dispose();
       state.guideLines = null;
     }
-    if (state.datumCage) {
-      state.scene.remove(state.datumCage);
-      state.datumCage.geometry.dispose();
-      state.datumCage.material.dispose();
-      state.datumCage = null;
+    if (state.carDatumCage) {
+      state.scene.remove(state.carDatumCage);
+      state.carDatumCage.geometry.dispose();
+      state.carDatumCage.material.dispose();
+      state.carDatumCage = null;
+    }
+    if (state.puDatumCage) {
+      state.scene.remove(state.puDatumCage);
+      state.puDatumCage.geometry.dispose();
+      state.puDatumCage.material.dispose();
+      state.puDatumCage = null;
     }
 
     state.parts = [];
@@ -911,23 +1162,33 @@ export default function F1ExplodedViewer({
       (gltf) => {
         if (cancelled) return;
         try {
-          const result = buildExplodedVehicle(gltf.scene, {
+          const carResult = buildExplodedVehicle(gltf.scene, {
             maxAnisotropy,
             forceMode: "auto",
           });
 
-          for (const p of result.parts) {
+          // Construir e integrar la Unidad de Potencia FIA 2026 (Sección C — Art. C5)
+          const puResult = buildF1PowerUnit2026(carResult.orient);
+
+          const allParts = [...puResult.parts, ...carResult.parts];
+          for (const p of allParts) {
             p.currentT = 0;
+            p.isGhost = false;
           }
 
-          state.vehicleRoot = result.container;
-          state.parts = result.parts;
-          state.carBox = result.carBox;
-          state.orient = result.orient;
-          state.scene.add(result.container);
+          state.vehicleRoot = carResult.container;
+          state.puRoot = puResult.container;
+          state.parts = allParts;
+          state.carBox = carResult.carBox;
+          state.puBox = puResult.puBox;
+          state.mmScale = puResult.mmScale;
+          state.orient = carResult.orient;
 
-          // Operational green (#357f46) vector leader lines
-          const linePositions = new Float32Array(result.parts.length * 6);
+          state.scene.add(carResult.container);
+          state.scene.add(puResult.container);
+
+          // Operational green (#357f46) vector leader lines for both Car & Power Unit
+          const linePositions = new Float32Array(allParts.length * 6);
           const lineGeo = new THREE.BufferGeometry();
           lineGeo.setAttribute("position", new THREE.BufferAttribute(linePositions, 3));
           const lineMat = new THREE.LineBasicMaterial({
@@ -942,46 +1203,84 @@ export default function F1ExplodedViewer({
           state.scene.add(guideLines);
           state.guideLines = guideLines;
 
-          // Floor metrology datum cage
-          const datumCage = createFloorDatumCage(result.carBox, stageTheme === "light");
-          datumCage.visible = showDatumCage;
-          state.scene.add(datumCage);
-          state.datumCage = datumCage;
+          // Floor metrology datum cages (Car & Dedicated PU Bench)
+          const floorY = carResult.carBox.min.y;
+          const carDatumCage = createFloorDatumCage(
+            carResult.carBox,
+            floorY,
+            stageTheme === "light"
+          );
+          carDatumCage.visible = showDatumCage && state.assemblyMode !== "engine";
+          state.scene.add(carDatumCage);
+          state.carDatumCage = carDatumCage;
 
-          // Compute normalized camera rig presets
-          const presets = buildCameraPresetMap(result.carBox, result.orient);
-          state.presets = presets;
+          const puDatumCage = createFloorDatumCage(
+            puResult.puBox,
+            floorY,
+            stageTheme === "light"
+          );
+          puDatumCage.visible = showDatumCage && state.assemblyMode === "engine";
+          state.scene.add(puDatumCage);
+          state.puDatumCage = puDatumCage;
 
-          state.camera.position.copy(presets.iso.pos);
-          state.controls.target.copy(presets.iso.target);
+          // Camera presets for Car & PU Bench
+          const carPresets = buildCameraPresetMap(carResult.carBox, carResult.orient);
+          const puPresets = buildPuCameraPresetMap(puResult.puBox, carResult.orient);
+          state.carPresets = carPresets;
+          state.puPresets = puPresets;
+
+          const initialBank = state.assemblyMode === "engine" ? puPresets : carPresets;
+          state.camera.position.copy(initialBank.iso.pos);
+          state.controls.target.copy(initialBank.iso.target);
           state.controls.update();
           setActiveCamera("iso");
 
           state.currentProgress = 0;
           state.targetProgress = 0;
+          state.puCurrentProgress = 0;
+          state.puTargetProgress = 0;
           setSliderValue(0);
+          setPuSliderValue(0);
           setAutoCycle(false);
 
-          const totalTriangles = result.parts.reduce((acc, p) => acc + p.triangles, 0);
-          const sortedParts = [...result.parts].sort((a, b) =>
-            a.category.localeCompare(b.category) || b.triangles - a.triangles
-          );
+          const totalTriangles = allParts.reduce((acc, p) => acc + p.triangles, 0);
+          const puTriangles = puResult.parts.reduce((acc, p) => acc + p.triangles, 0);
+
+          // Ordenar colocando primero las secciones del Motor C5 y luego los sistemas del Chasis
+          const sortedParts = [...allParts].sort((a, b) => {
+            if (!!a.isPowerUnit !== !!b.isPowerUnit) {
+              return a.isPowerUnit ? -1 : 1;
+            }
+            return a.category.localeCompare(b.category) || b.triangles - a.triangles;
+          });
           setPartsList(sortedParts);
 
           const rawSize = new THREE.Vector3();
-          result.carBox.getSize(rawSize);
+          carResult.carBox.getSize(rawSize);
           const length = Math.max(rawSize.x, rawSize.z);
           const width = Math.min(rawSize.x, rawSize.z);
 
+          const puSize = new THREE.Vector3();
+          puResult.puBox.getSize(puSize);
+          const invMm = 1 / Math.max(puResult.mmScale, 1e-6);
+
           setModelStats({
-            partsCount: result.parts.length,
+            partsCount: allParts.length,
+            carPartsCount: carResult.parts.length,
+            puPartsCount: puResult.parts.length,
             totalTriangles,
-            mode: result.mode,
+            puTriangles,
+            mode: carResult.mode,
             carDims: { length, width, height: rawSize.y },
+            puDimsMm: {
+              length: Math.round(Math.max(puSize.x, puSize.z) * invMm),
+              width: Math.round(Math.min(puSize.x, puSize.z) * invMm),
+              height: Math.round(puSize.y * invMm),
+            },
           });
           setLoading(false);
         } catch (err) {
-          console.error("Error procesando geometría .glb:", err);
+          console.error("Error procesando ensamblaje .glb + Unidad PU:", err);
           setErrorMsg("No se pudo procesar la geometría del archivo .glb.");
           setLoading(false);
         } finally {
@@ -1007,17 +1306,41 @@ export default function F1ExplodedViewer({
     };
   }, [activeUrl]);
 
-  // UI Handlers
-  const setMasterExplode = useCallback((percent) => {
+  // Explosion Handlers
+  const setMasterExplode = useCallback(
+    (percent) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+      setAutoCycle(false);
+      if (assemblyMode === "engine") {
+        setPuSliderValue(clamped);
+        engineRef.current.puTargetProgress = clamped / 100;
+      } else if (assemblyMode === "chassis") {
+        setSliderValue(clamped);
+        engineRef.current.targetProgress = clamped / 100;
+      } else {
+        setSliderValue(clamped);
+        engineRef.current.targetProgress = clamped / 100;
+        if (linkPuExplode) {
+          setPuSliderValue(clamped);
+          engineRef.current.puTargetProgress = clamped / 100;
+        }
+      }
+    },
+    [assemblyMode, linkPuExplode]
+  );
+
+  const setIndependentPuExplode = useCallback((percent) => {
     const clamped = Math.max(0, Math.min(100, Math.round(percent)));
     setAutoCycle(false);
-    setSliderValue(clamped);
-    engineRef.current.targetProgress = clamped / 100;
+    setPuSliderValue(clamped);
+    engineRef.current.puTargetProgress = clamped / 100;
   }, []);
 
+  const primarySliderVal = assemblyMode === "engine" ? puSliderValue : sliderValue;
+
   const handleToggleMasterExplode = useCallback(() => {
-    setMasterExplode(sliderValue >= 50 ? 0 : 100);
-  }, [sliderValue, setMasterExplode]);
+    setMasterExplode(primarySliderVal >= 50 ? 0 : 100);
+  }, [primarySliderVal, setMasterExplode]);
 
   const togglePartDetached = useCallback((partId, e) => {
     if (e) e.stopPropagation();
@@ -1078,7 +1401,9 @@ export default function F1ExplodedViewer({
     setAutoCycle(false);
     setAutoOrbit(false);
     setSliderValue(0);
+    setPuSliderValue(0);
     engineRef.current.targetProgress = 0;
+    engineRef.current.puTargetProgress = 0;
     setDetachedIds(new Set());
     setHiddenIds(new Set());
     setSelectedPartId(null);
@@ -1112,17 +1437,44 @@ export default function F1ExplodedViewer({
   const selectedDisplacement = useMemo(() => {
     if (!selectedPart) return "0.00";
     const isDetached = detachedIds.has(selectedPart.id);
-    const t = isDetached ? 1 : sliderValue / 100;
-    const fullDist = selectedPart.explodedPos.distanceTo(selectedPart.originalPos);
+    const pct = selectedPart.isPowerUnit ? puSliderValue : sliderValue;
+    const t = isDetached ? 1 : pct / 100;
+    const targetVec = selectedPart.isPowerUnit
+      ? assemblyMode === "engine"
+        ? selectedPart.explodedPosBench
+        : selectedPart.explodedPosCar
+      : selectedPart.explodedPos;
+    const fullDist = targetVec.distanceTo(selectedPart.originalPos);
     return (fullDist * t).toFixed(2);
-  }, [selectedPart, detachedIds, sliderValue]);
+  }, [selectedPart, detachedIds, puSliderValue, sliderValue, assemblyMode]);
+
+  // Dimensiones formateadas en mm (FIA C5) para el motor o en m para el chasis
+  const selectedDimsFormatted = useMemo(() => {
+    if (!selectedPart) return "";
+    if (selectedPart.isPowerUnit) {
+      const invMm = 1 / Math.max(engineRef.current.mmScale || 0.001, 1e-6);
+      return `${Math.round(selectedPart.dimensions.x * invMm)} × ${Math.round(
+        selectedPart.dimensions.y * invMm
+      )} × ${Math.round(selectedPart.dimensions.z * invMm)} mm`;
+    }
+    return `${selectedPart.dimensions.x.toFixed(2)} × ${selectedPart.dimensions.y.toFixed(
+      2
+    )} × ${selectedPart.dimensions.z.toFixed(2)} m`;
+  }, [selectedPart]);
 
   const activeModeBadge = activeGroup
-    ? `AISLADO: ${ENGINEERING_GROUPS.find((g) => g.id === activeGroup)?.label}`
+    ? `AISLADO: ${
+        [...ENGINEERING_GROUPS, ...PU_ENGINEERING_GROUPS].find((g) => g.id === activeGroup)
+          ?.label || activeGroup
+      }`
     : isolateSelected && selectedPart
     ? "RAYOS X: PIEZA AISLADA"
     : globalXray
-    ? "RAYOS X: CHASIS"
+    ? "RAYOS X: GLOBAL"
+    : assemblyMode === "engine"
+    ? "BANCO FIA C5 // 19 SECCIONES"
+    : assemblyMode === "combined" && capoXray
+    ? "CAPÓ RAYOS X // MOTOR C5 VISIBLE"
     : wireframeMode
     ? "MALLA CAD WIREFRAME"
     : "PBR INSTRUMENTADO";
@@ -1131,27 +1483,46 @@ export default function F1ExplodedViewer({
     <div className={`rb-workbench theme-${stageTheme}`}>
       {/* ==================== FIXED 65PX BLACK NOMINAL TOPBAR ==================== */}
       <header className="rb-header">
-        <div className="rb-header-brand">
-          <div className="rb-logo-mark" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
-              <rect x="1" y="1" width="22" height="22" stroke="#ffffff" strokeWidth="1.5" />
-              <path d="M5.5 18.5 L12 5.5 L18.5 18.5" stroke="#ffffff" strokeWidth="1.75" />
-              <line x1="8" y1="14" x2="16" y2="14" stroke="#ffffff" strokeWidth="1.5" />
-              <rect x="17" y="4" width="3" height="3" fill="#357f46" />
-            </svg>
+        <div className="rb-header-left">
+          <div className="rb-header-brand">
+            <div className="rb-logo-mark" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+                <rect x="1" y="1" width="22" height="22" stroke="#ffffff" strokeWidth="1.5" />
+                <path d="M5.5 18.5 L12 5.5 L18.5 18.5" stroke="#ffffff" strokeWidth="1.75" />
+                <line x1="8" y1="14" x2="16" y2="14" stroke="#ffffff" strokeWidth="1.5" />
+                <rect x="17" y="4" width="3" height="3" fill="#357f46" />
+              </svg>
+            </div>
+            <div className="rb-brand-stack">
+              <span className="rb-brand-name">ALPHA // RB22 + PU C5</span>
+              <span className="rb-brand-file">
+                <i className="rb-green-dot" /> FIA 2026 ISS.21 · {activeFileName}
+              </span>
+            </div>
           </div>
-          <div className="rb-brand-stack">
-            <span className="rb-brand-name">ALPHA // RB22</span>
-            <span className="rb-brand-file">
-              <i className="rb-green-dot" /> {activeFileName}
-            </span>
+
+          {/* 3-Way Assembly Mode Switcher */}
+          <div className="rb-mode-switcher" role="tablist" aria-label="Modo de ensamblaje">
+            {ASSEMBLY_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                role="tab"
+                aria-selected={assemblyMode === m.id}
+                className={`rb-mode-btn ${assemblyMode === m.id ? "is-active" : ""}`}
+                onClick={() => handleSwitchAssemblyMode(m.id)}
+                disabled={loading}
+              >
+                {m.label}
+              </button>
+            ))}
           </div>
         </div>
 
         {/* Center Camera Rig Selector */}
         <nav className="rb-camera-rig" aria-label="Ángulos de cámara de ingeniería">
           <span className="rb-rig-prefix">CÁMARA</span>
-          {CAMERA_PRESETS.map((cam) => (
+          {activeCameraPresets.map((cam) => (
             <button
               key={cam.id}
               type="button"
@@ -1179,14 +1550,14 @@ export default function F1ExplodedViewer({
             className="rb-btn-outline-dark"
             onClick={() => fileInputRef.current?.click()}
           >
-            CARGAR .GLB
+            .GLB
           </button>
           <button
             type="button"
             className="rb-btn-solid-white"
             onClick={handleToggleCleanMode}
           >
-            {cleanMode ? "MOSTRAR PANELES" : "VISTA LIMPIA"}
+            {cleanMode ? "PANELES" : "VISTA LIMPIA"}
           </button>
           <input
             ref={fileInputRef}
@@ -1204,7 +1575,7 @@ export default function F1ExplodedViewer({
           rightOpen ? "right-open" : "right-closed"
         }`}
       >
-        {/* Signature je.md Atmospheric Layers behind/over canvas edges */}
+        {/* Signature je.md Atmospheric Layers */}
         {stageTheme === "dark" ? (
           <div className="rb-stage-atmo" aria-hidden="true">
             <GrainyMonochromeLight idPrefix="rb-studio" />
@@ -1220,23 +1591,46 @@ export default function F1ExplodedViewer({
 
         {/* Top-Center Minimal Telemetry Readout Strip */}
         <div className="rb-stage-hud-strip">
-          <div className="rb-hud-cell">
-            <span>COTAS VEHÍCULO</span>
-            <strong>
-              {modelStats.carDims.length.toFixed(2)} × {modelStats.carDims.width.toFixed(2)} ×{" "}
-              {modelStats.carDims.height.toFixed(2)} M
-            </strong>
-          </div>
-          <div className="rb-hud-cell">
-            <span>APERTURA CAD</span>
-            <strong>
-              {sliderValue}% {detachedIds.size > 0 ? `(+${detachedIds.size} SUELTAS)` : ""}
-            </strong>
-          </div>
-          <div className="rb-hud-cell">
-            <span>MODO VISUAL</span>
-            <strong className="rb-text-green">{activeModeBadge}</strong>
-          </div>
+          {assemblyMode === "engine" ? (
+            <>
+              <div className="rb-hud-cell">
+                <span>UNIDAD POTENCIA FIA C5</span>
+                <strong>
+                  {modelStats.puDimsMm.length} × {modelStats.puDimsMm.width} ×{" "}
+                  {modelStats.puDimsMm.height} MM
+                </strong>
+              </div>
+              <div className="rb-hud-cell">
+                <span>ARQUITECTURA 2026</span>
+                <strong>V6 90° 1.6L + MGU-K 350KW (SIN MGU-H)</strong>
+              </div>
+              <div className="rb-hud-cell">
+                <span>APERTURA MOTOR</span>
+                <strong className="rb-text-green">{puSliderValue}%</strong>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="rb-hud-cell">
+                <span>COTAS CONJUNTO</span>
+                <strong>
+                  {modelStats.carDims.length.toFixed(2)} × {modelStats.carDims.width.toFixed(2)} ×{" "}
+                  {modelStats.carDims.height.toFixed(2)} M
+                </strong>
+              </div>
+              <div className="rb-hud-cell">
+                <span>DESPIECE CHASIS / MOTOR</span>
+                <strong>
+                  {sliderValue}% / {puSliderValue}%{" "}
+                  {detachedIds.size > 0 ? `(+${detachedIds.size})` : ""}
+                </strong>
+              </div>
+              <div className="rb-hud-cell">
+                <span>MODO VISUAL</span>
+                <strong className="rb-text-green">{activeModeBadge}</strong>
+              </div>
+            </>
+          )}
         </div>
 
         {/* ==================== LEFT DOCKED SUBSYSTEM EXPLORER ==================== */}
@@ -1253,7 +1647,9 @@ export default function F1ExplodedViewer({
 
           <div className="rb-rail-inner">
             <div className="rb-panel-head">
-              <span>ARQUITECTURA DE PIEZAS</span>
+              <span>
+                {assemblyMode === "engine" ? "SECCIONES MOTOR C5" : "ARQUITECTURA DE PIEZAS"}
+              </span>
               <div className="rb-panel-head-meta">
                 {hiddenIds.size > 0 && (
                   <button
@@ -1264,7 +1660,9 @@ export default function F1ExplodedViewer({
                     VER TODAS ({hiddenIds.size})
                   </button>
                 )}
-                <strong>{filteredParts.length}/{modelStats.partsCount}</strong>
+                <strong>
+                  {filteredParts.length}/{modeScopedParts.length}
+                </strong>
               </div>
             </div>
 
@@ -1274,9 +1672,13 @@ export default function F1ExplodedViewer({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="BUSCAR PIEZA (HALO, DRS, FRENO)..."
+                placeholder={
+                  assemblyMode === "engine"
+                    ? "BUSCAR EN MOTOR (ESME, MGU-K, TURBO, PISTÓN)..."
+                    : "BUSCAR PIEZA (MOTOR, ESME, TURBO, HALO)..."
+                }
                 className="rb-search-input"
-                aria-label="Filtrar piezas del monoplaza"
+                aria-label="Filtrar subconjuntos"
               />
               {searchQuery && (
                 <button
@@ -1292,7 +1694,7 @@ export default function F1ExplodedViewer({
 
             {/* Category Filter Tabs */}
             <div className="rb-cat-tabs" role="tablist">
-              {CATEGORY_FILTERS.map((cf) => (
+              {activeCategoryTabs.map((cf) => (
                 <button
                   key={cf.id}
                   type="button"
@@ -1329,6 +1731,9 @@ export default function F1ExplodedViewer({
                     <div className="rb-part-main">
                       <span className="rb-part-cat">
                         {(isSel || isDetached) && <i className="rb-green-dot" />}
+                        {part.isPowerUnit && (
+                          <em className="rb-pu-tag">C5</em>
+                        )}
                         {part.category}
                       </span>
                       <span className="rb-part-name">{part.name}</span>
@@ -1341,8 +1746,8 @@ export default function F1ExplodedViewer({
                         onClick={(e) => togglePartDetached(part.id, e)}
                         title={
                           isDetached
-                            ? "Acoplar pieza a posición base"
-                            : "Desacoplar solo esta pieza"
+                            ? "Acoplar sección a posición base"
+                            : "Desplegar solo esta sección"
                         }
                       >
                         ↗
@@ -1351,7 +1756,7 @@ export default function F1ExplodedViewer({
                         type="button"
                         className={`rb-micro-btn ${isHidden ? "muted" : ""}`}
                         onClick={(e) => togglePartHidden(part.id, e)}
-                        title={isHidden ? "Mostrar pieza en 3D" : "Ocultar capa en 3D"}
+                        title={isHidden ? "Mostrar sección en 3D" : "Ocultar sección en 3D"}
                       >
                         {isHidden ? "○" : "◉"}
                       </button>
@@ -1362,12 +1767,12 @@ export default function F1ExplodedViewer({
             </div>
 
             <div className="rb-rail-foot">
-              <span>CLIC: INSPECCIONAR · DOBLE CLIC: ENFOCAR</span>
+              <span>CLIC: INSPECCIONAR · DOBLE CLIC: ENFOCAR MACRO</span>
             </div>
           </div>
         </aside>
 
-        {/* ==================== RIGHT DOCKED METROLOGY & TELEMETRY INSPECTOR ==================== */}
+        {/* ==================== RIGHT DOCKED METROLOGY, FIA C5 & TELEMETRY INSPECTOR ==================== */}
         <aside className={`rb-right-rail ${rightOpen ? "is-open" : "is-collapsed"}`}>
           <button
             type="button"
@@ -1381,7 +1786,7 @@ export default function F1ExplodedViewer({
 
           <div className="rb-rail-inner">
             {selectedPart ? (
-              /* ---------- SELECTED PART INSPECTOR ---------- */
+              /* ---------- SELECTED PART / PU SECTION INSPECTOR ---------- */
               <div className="rb-inspector-content">
                 <button
                   type="button"
@@ -1391,7 +1796,12 @@ export default function F1ExplodedViewer({
                     setIsolateSelected(false);
                   }}
                 >
-                  <span>← VISTA GENERAL DEL MONOPLAZA</span>
+                  <span>
+                    ←{" "}
+                    {assemblyMode === "engine"
+                      ? "RESUMEN BANCO MOTOR FIA C5"
+                      : "VISTA GENERAL DEL ENSAMBLAJE"}
+                  </span>
                 </button>
 
                 <div className="rb-part-hero-head">
@@ -1404,12 +1814,10 @@ export default function F1ExplodedViewer({
                 {/* 2x2 Ruled CAD Metrology Matrix */}
                 <div className="rb-metric-matrix">
                   <div className="rb-metric-cell">
-                    <span>COTAS BOX3 (X·Y·Z)</span>
-                    <strong>
-                      {selectedPart.dimensions.x.toFixed(2)} ×{" "}
-                      {selectedPart.dimensions.y.toFixed(2)} ×{" "}
-                      {selectedPart.dimensions.z.toFixed(2)} m
-                    </strong>
+                    <span>
+                      {selectedPart.isPowerUnit ? "COTAS PIEZA (MM)" : "COTAS BOX3 (M)"}
+                    </span>
+                    <strong>{selectedDimsFormatted}</strong>
                   </div>
                   <div className="rb-metric-cell">
                     <span>DENSIDAD GEOMÉTRICA</span>
@@ -1420,14 +1828,48 @@ export default function F1ExplodedViewer({
                     <strong className="rb-text-green">+{selectedDisplacement} m</strong>
                   </div>
                   <div className="rb-metric-cell">
-                    <span>CENTROIDE (M)</span>
+                    <span>
+                      {selectedPart.isPowerUnit ? "CLASIFICACIÓN FIA" : "CENTROIDE (M)"}
+                    </span>
                     <strong>
-                      {selectedPart.worldOrigin.x.toFixed(2)},{" "}
-                      {selectedPart.worldOrigin.y.toFixed(2)},{" "}
-                      {selectedPart.worldOrigin.z.toFixed(2)}
+                      {selectedPart.isPowerUnit
+                        ? selectedPart.fiaRegulation?.classification.split(" ")[0]
+                        : `${selectedPart.worldOrigin.x.toFixed(2)}, ${selectedPart.worldOrigin.y.toFixed(
+                            2
+                          )}, ${selectedPart.worldOrigin.z.toFixed(2)}`}
                     </strong>
                   </div>
                 </div>
+
+                {/* Dedicated FIA 2026 Technical Regulation Dossier Card for Power Unit Sections */}
+                {selectedPart.isPowerUnit && selectedPart.fiaRegulation && (
+                  <div className="rb-fia-dossier">
+                    <div className="rb-telemetry-head">
+                      <span>REGLAMENTO TÉCNICO FIA 2026 // {selectedPart.fiaRegulation.article}</span>
+                    </div>
+                    <div className="rb-fia-grid">
+                      <div className="rb-fia-row">
+                        <span>VOLUMEN / PERÍMETRO</span>
+                        <strong>{selectedPart.fiaRegulation.refVolume}</strong>
+                      </div>
+                      <div className="rb-fia-row">
+                        <span>RÉGIMEN SUMINISTRO</span>
+                        <strong>{selectedPart.fiaRegulation.classification}</strong>
+                      </div>
+                      <div className="rb-fia-row">
+                        <span>MATERIAL ART. C15</span>
+                        <strong>{selectedPart.fiaRegulation.materialSpec}</strong>
+                      </div>
+                      <div className="rb-fia-row">
+                        <span>PARÁMETRO NORMATIVO</span>
+                        <strong className="rb-text-green">
+                          {selectedPart.fiaRegulation.keyLimit}
+                        </strong>
+                      </div>
+                    </div>
+                    <p className="rb-fia-note">{selectedPart.fiaRegulation.notes}</p>
+                  </div>
+                )}
 
                 {/* Subsystem Operational Telemetry Block */}
                 {selectedProfile && (
@@ -1477,8 +1919,17 @@ export default function F1ExplodedViewer({
                     className="rb-equip-btn primary"
                     onClick={() => focusOnPart(selectedPart)}
                   >
-                    ENFOCAR CÁMARA EN PIEZA
+                    ENFOCAR CÁMARA EN SECCIÓN
                   </button>
+                  {selectedPart.isPowerUnit && assemblyMode !== "engine" && (
+                    <button
+                      type="button"
+                      className="rb-equip-btn"
+                      onClick={() => handleSwitchAssemblyMode("engine")}
+                    >
+                      ABRIR EN BANCO MOTOR C5 (SOLO PU)
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`rb-equip-btn ${isolateSelected ? "is-active" : ""}`}
@@ -1489,7 +1940,7 @@ export default function F1ExplodedViewer({
                   >
                     {isolateSelected
                       ? "RAYOS X AISLADO: ACTIVO"
-                      : "AISLAR PIEZA (RAYOS X)"}
+                      : "AISLAR SECCIÓN (RAYOS X)"}
                   </button>
                   <button
                     type="button"
@@ -1499,8 +1950,8 @@ export default function F1ExplodedViewer({
                     onClick={() => togglePartDetached(selectedPart.id)}
                   >
                     {detachedIds.has(selectedPart.id)
-                      ? "ACOPLAR PIEZA A ENSAMBLAJE"
-                      : "DESACOPLAR SOLO ESTA PIEZA"}
+                      ? "ACOPLAR SECCIÓN A ENSAMBLAJE"
+                      : "DESACOPLAR SOLO ESTA SECCIÓN"}
                   </button>
                   <button
                     type="button"
@@ -1508,45 +1959,165 @@ export default function F1ExplodedViewer({
                     onClick={() => togglePartHidden(selectedPart.id)}
                   >
                     {hiddenIds.has(selectedPart.id)
-                      ? "MOSTRAR PIEZA EN ESCENA"
-                      : "OCULTAR PIEZA TEMPORALMENTE"}
+                      ? "MOSTRAR SECCIÓN EN ESCENA"
+                      : "OCULTAR SECCIÓN TEMPORALMENTE"}
                   </button>
                 </div>
               </div>
             ) : (
-              /* ---------- GLOBAL VEHICLE OVERVIEW INSPECTOR ---------- */
+              /* ---------- GLOBAL OVERVIEW INSPECTOR (CAR+PU OR DEDICATED PU BENCH) ---------- */
               <div className="rb-inspector-content">
                 <div className="rb-panel-head">
-                  <span>TELEMETRÍA DE ENSAMBLAJE</span>
+                  <span>
+                    {assemblyMode === "engine"
+                      ? "HOMOLOGACIÓN FIA C5 // 2026"
+                      : "TELEMETRÍA DE ENSAMBLAJE"}
+                  </span>
                   <span className="rb-text-green">● EN LÍNEA</span>
                 </div>
 
-                <div className="rb-part-hero-head">
-                  <span className="rb-eyebrow">PLATAFORMA MONOPLAZA // 2026</span>
-                  <h1 className="rb-inspector-title">{title}</h1>
-                  <p className="rb-inspector-sub">
-                    Haz clic sobre cualquier superficie del monoplaza para inspeccionar su
-                    geometría, aislar subsistemas en Rayos X o desacoplar piezas individuales.
-                  </p>
-                </div>
+                {assemblyMode === "engine" ? (
+                  <>
+                    <div className="rb-part-hero-head">
+                      <span className="rb-eyebrow">FIA SECCIÓN C · ARTÍCULO C5 (ISS. 21)</span>
+                      <h1 className="rb-inspector-title">Unidad de Potencia F1 2026</h1>
+                      <p className="rb-inspector-sub">
+                        V6 1.6L 90° biturbo-equivalente monofásico coaxial sin MGU-H, sistema
+                        ERS-K de 350 kW, cofre ESME ≥70% Naranja Seguridad y combustible 100%
+                        sostenible (3.000 MJ/h).
+                      </p>
+                    </div>
 
-                {/* Lightweight je.md Stat Numerals */}
-                <div className="rb-stat-pair">
-                  <div className="rb-stat-box">
-                    <div className="rb-stat-num">
-                      {modelStats.partsCount}
-                      <span>+</span>
+                    <div className="rb-stat-pair">
+                      <div className="rb-stat-box">
+                        <div className="rb-stat-num">
+                          350
+                          <span>kW</span>
+                        </div>
+                        <small>POTENCIA MGU-K (500 NM)</small>
+                      </div>
+                      <div className="rb-stat-box">
+                        <div className="rb-stat-num">
+                          185
+                          <span>kg</span>
+                        </div>
+                        <small>MASA MÍNIMA PU (Z&gt;200)</small>
+                      </div>
                     </div>
-                    <small>ZONAS ANATÓMICAS</small>
-                  </div>
-                  <div className="rb-stat-box">
-                    <div className="rb-stat-num">
-                      {Math.round(modelStats.totalTriangles / 1000)}
-                      <span>k</span>
+
+                    <div className="rb-metric-matrix">
+                      <div className="rb-metric-cell">
+                        <span>DIÁMETRO × CARRERA</span>
+                        <strong>80.0 × 53.05 mm</strong>
+                      </div>
+                      <div className="rb-metric-cell">
+                        <span> FLUJO ENERGÍA AS</span>
+                        <strong>≤ 3.000 MJ/h</strong>
+                      </div>
+                      <div className="rb-metric-cell">
+                        <span>TURBO COAXIAL (Y=0)</span>
+                        <strong>150k rpm · 4.8 barA</strong>
+                      </div>
+                      <div className="rb-metric-cell">
+                        <span>SECCIONES CAD PU</span>
+                        <strong className="rb-text-green">
+                          {modelStats.puPartsCount} desplegables
+                        </strong>
+                      </div>
                     </div>
-                    <small>TRIÁNGULOS CAD</small>
-                  </div>
-                </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="rb-part-hero-head">
+                      <span className="rb-eyebrow">PLATAFORMA MONOPLAZA + MOTOR C5 // 2026</span>
+                      <h1 className="rb-inspector-title">{title}</h1>
+                      <p className="rb-inspector-sub">
+                        Unidad de Potencia FIA 2026 (19 secciones) integrada en la bahía trasera.
+                        Inspecciona a través del capó traslúcido, despliega el motor dentro del
+                        auto o ábrelo en el Banco Motor C5.
+                      </p>
+                    </div>
+
+                    <div className="rb-stat-pair">
+                      <div className="rb-stat-box">
+                        <div className="rb-stat-num">
+                          {modelStats.partsCount}
+                          <span></span>
+                        </div>
+                        <small>
+                          {modelStats.carPartsCount} CHASIS + {modelStats.puPartsCount} MOTOR C5
+                        </small>
+                      </div>
+                      <div className="rb-stat-box">
+                        <div className="rb-stat-num">
+                          {Math.round(modelStats.totalTriangles / 1000)}
+                          <span>k</span>
+                        </div>
+                        <small>TRIÁNGULOS CAD TOTALES</small>
+                      </div>
+                    </div>
+
+                    {/* Dedicated Independent Power Unit Explosion Control inside Combined Mode */}
+                    {assemblyMode === "combined" && (
+                      <div className="rb-section-block">
+                        <div className="rb-section-label">
+                          <span>CONTROL MOTOR FIA C5 EN CHASIS</span>
+                          <button
+                            type="button"
+                            className="rb-inline-link"
+                            onClick={() => {
+                              const nextLink = !linkPuExplode;
+                              setLinkPuExplode(nextLink);
+                              if (nextLink) {
+                                setIndependentPuExplode(sliderValue);
+                              }
+                            }}
+                          >
+                            {linkPuExplode ? "VINCULADO A CHASIS" : "INDEPENDIENTE"}
+                          </button>
+                        </div>
+
+                        <label className="rb-axis-row">
+                          <div>
+                            <span>DESPIECE SECCIONES MOTOR C5</span>
+                            <strong className="rb-text-green">{puSliderValue}%</strong>
+                          </div>
+                          <input
+                            type="range"
+                            min="0"
+                            max="100"
+                            step="1"
+                            value={puSliderValue}
+                            onChange={(e) => {
+                              setLinkPuExplode(false);
+                              setIndependentPuExplode(Number(e.target.value));
+                            }}
+                            className="rb-mini-range"
+                          />
+                        </label>
+
+                        <div className="rb-dual-cta-row">
+                          <button
+                            type="button"
+                            className={`rb-group-card ${capoXray ? "is-active" : ""}`}
+                            onClick={() => setCapoXray((v) => !v)}
+                          >
+                            <strong>{capoXray ? "CAPÓ: RAYOS X" : "CAPÓ: OPACO"}</strong>
+                            <small>VER MOTOR EN BAHÍA</small>
+                          </button>
+                          <button
+                            type="button"
+                            className="rb-group-card"
+                            onClick={() => handleSwitchAssemblyMode("engine")}
+                          >
+                            <strong>BANCO MOTOR C5 →</strong>
+                            <small>AISLAR Y DESPLEGAR PU</small>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
 
                 {/* Quick Engineering Package Isolation Matrix */}
                 <div className="rb-section-block">
@@ -1563,7 +2134,7 @@ export default function F1ExplodedViewer({
                     )}
                   </div>
                   <div className="rb-group-grid">
-                    {ENGINEERING_GROUPS.map((grp) => (
+                    {activeEngineeringGroups.map((grp) => (
                       <button
                         key={grp.id}
                         type="button"
@@ -1597,7 +2168,7 @@ export default function F1ExplodedViewer({
                   <div className="rb-axis-controls">
                     <label className="rb-axis-row">
                       <div>
-                        <span>RADIAL / LATERAL (RUEDAS Y PONTONES)</span>
+                        <span>RADIAL / BANCADAS V90° (LATERAL)</span>
                         <strong>{axisMult.radial.toFixed(1)}×</strong>
                       </div>
                       <input
@@ -1615,7 +2186,7 @@ export default function F1ExplodedViewer({
 
                     <label className="rb-axis-row">
                       <div>
-                        <span>ELEVACIÓN VERTICAL (HALO Y CUBIERTA)</span>
+                        <span>ELEVACIÓN VERTICAL (PLÉNUM / CULATAS)</span>
                         <strong>{axisMult.vertical.toFixed(1)}×</strong>
                       </div>
                       <input
@@ -1633,7 +2204,7 @@ export default function F1ExplodedViewer({
 
                     <label className="rb-axis-row">
                       <div>
-                        <span>LONGITUDINAL (MORRO Y ALERONES)</span>
+                        <span>AXIAL X_PU (ESME / TURBO / ESCAPE)</span>
                         <strong>{axisMult.longitudinal.toFixed(1)}×</strong>
                       </div>
                       <input
@@ -1665,12 +2236,18 @@ export default function F1ExplodedViewer({
         >
           {hoveredPart && (
             <>
-              <span className="rb-tt-cat">{hoveredPart.category}</span>
+              <span className="rb-tt-cat">
+                {hoveredPart.isPowerUnit ? "FIA 2026 ART. C5 · " : ""}
+                {hoveredPart.category}
+              </span>
               <strong className="rb-tt-name">{hoveredPart.name}</strong>
               <div className="rb-tt-meta">
                 <span>
-                  {hoveredPart.dimensions.x.toFixed(2)}×{hoveredPart.dimensions.y.toFixed(2)}×
-                  {hoveredPart.dimensions.z.toFixed(2)} M
+                  {hoveredPart.isPowerUnit
+                    ? hoveredPart.fiaRegulation?.refVolume.split(" ")[0]
+                    : `${hoveredPart.dimensions.x.toFixed(2)}×${hoveredPart.dimensions.y.toFixed(
+                        2
+                      )}×${hoveredPart.dimensions.z.toFixed(2)} M`}
                 </span>
                 <span>CLIC: INSPECCIONAR</span>
               </div>
@@ -1684,7 +2261,7 @@ export default function F1ExplodedViewer({
             <div className="rb-status-panel">
               <div className="rb-status-top">
                 <i className="rb-green-dot" />
-                <span>PROCESANDO ENSAMBLAJE 3D // {loadPercent}%</span>
+                <span>CONSTRUYENDO RB22 + MOTOR FIA C5 // {loadPercent}%</span>
               </div>
               <div className="rb-load-track">
                 <div
@@ -1693,8 +2270,8 @@ export default function F1ExplodedViewer({
                 />
               </div>
               <p>
-                Segmentando islas conectadas de triángulos (DSU 0.2 mm), calculando volúmenes
-                THREE.Box3 y calibrando cámaras del monoplaza.
+                Segmentando chasis (DSU 0.2 mm) y generando las 19 secciones reglamentarias de la
+                Unidad de Potencia FIA 2026 (V6 90°, MGU-K 350 kW, ESME y Turbo coaxial).
               </p>
             </div>
           </div>
@@ -1727,7 +2304,7 @@ export default function F1ExplodedViewer({
               onClick={handleToggleMasterExplode}
               disabled={loading || !!errorMsg}
             >
-              {sliderValue >= 50 ? "ENSAMBLAR [0%]" : "DESMONTAR [100%]"}
+              {primarySliderVal >= 50 ? "ENSAMBLAR [0%]" : "DESMONTAR [100%]"}
             </button>
             <button
               type="button"
@@ -1748,20 +2325,28 @@ export default function F1ExplodedViewer({
           {/* Ruled Precision Master Slider */}
           <div className="rb-dock-slider-zone">
             <div className="rb-slider-meta-row">
-              <span>DESPIECE MAESTRO DEL VEHÍCULO</span>
+              <span>
+                {assemblyMode === "engine"
+                  ? "DESPIECE POR SECCIÓN — MOTOR FIA 2026 C5"
+                  : assemblyMode === "chassis"
+                  ? "DESPIECE ESTRUCTURAL — SOLO CHASIS"
+                  : linkPuExplode
+                  ? "DESPIECE CONJUNTO (CHASIS + MOTOR C5)"
+                  : "DESPIECE CHASIS (MOTOR INDEPENDIENTE)"}
+              </span>
               <div className="rb-quick-percents">
                 {[0, 25, 50, 75, 100].map((pct) => (
                   <button
                     key={pct}
                     type="button"
-                    className={`rb-pct-chip ${sliderValue === pct ? "active" : ""}`}
+                    className={`rb-pct-chip ${primarySliderVal === pct ? "active" : ""}`}
                     onClick={() => setMasterExplode(pct)}
                     disabled={loading}
                   >
                     {pct}%
                   </button>
                 ))}
-                <strong className="rb-pct-readout">{sliderValue}%</strong>
+                <strong className="rb-pct-readout">{primarySliderVal}%</strong>
               </div>
             </div>
             <input
@@ -1769,7 +2354,7 @@ export default function F1ExplodedViewer({
               min={0}
               max={100}
               step={1}
-              value={sliderValue}
+              value={primarySliderVal}
               onChange={(e) => setMasterExplode(Number(e.target.value))}
               disabled={loading || !!errorMsg}
               className="rb-master-range"
@@ -1779,6 +2364,16 @@ export default function F1ExplodedViewer({
 
           {/* Viewport Instrument Switches */}
           <div className="rb-dock-tools">
+            {assemblyMode === "combined" && (
+              <button
+                type="button"
+                className={`rb-tool-btn ${capoXray ? "is-active" : ""}`}
+                onClick={() => setCapoXray((v) => !v)}
+                title="Hacer traslúcida la cubierta motor para ver la Unidad de Potencia FIA C5 montada"
+              >
+                CAPÓ RX
+              </button>
+            )}
             <button
               type="button"
               className={`rb-tool-btn ${showGuides ? "is-active" : ""}`}
@@ -1791,7 +2386,7 @@ export default function F1ExplodedViewer({
               type="button"
               className={`rb-tool-btn ${globalXray ? "is-active" : ""}`}
               onClick={() => setGlobalXray((v) => !v)}
-              title="Modo Rayos X traslúcido sobre carrocería"
+              title="Modo Rayos X global sobre todo el conjunto"
             >
               RAYOS X
             </button>
@@ -1807,7 +2402,7 @@ export default function F1ExplodedViewer({
               type="button"
               className={`rb-tool-btn ${showDatumCage ? "is-active" : ""}`}
               onClick={() => setShowDatumCage((v) => !v)}
-              title="Mostrar u ocultar cotas de suelo"
+              title="Mostrar u ocultar jaula metrológica FIA en suelo"
             >
               COTAS
             </button>
