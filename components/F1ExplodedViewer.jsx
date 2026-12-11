@@ -19,6 +19,7 @@ import {
   getPartTelemetryProfile,
 } from "@/utils/f1TelemetryProfiles";
 import GrainyMonochromeLight from "@/components/GrainyMonochromeLight";
+import { useHandTracking } from "@/utils/useHandTracking";
 
 const CAR_CAMERA_PRESETS = [
   { id: "iso", label: "ISO 3/4" },
@@ -38,10 +39,167 @@ const PU_CAMERA_PRESETS = [
   { id: "top", label: "PLANTA PU" },
 ];
 
+const CURSOR_RING_RADIUS = 16;
+const CURSOR_RING_CIRCUMFERENCE = 2 * Math.PI * CURSOR_RING_RADIUS;
+const PIVOT_TRANSLATION_DAMPING = 0.86;
+const PIVOT_ROTATION_LERP = 0.16;
+const PIVOT_POSITION_LIMIT = 4.2;
+const PIVOT_VELOCITY_EPSILON = 0.00001;
+
 const ASSEMBLY_MODES = [
   { id: "combined", label: "AUTO + MOTOR C5" },
   { id: "engine", label: "BANCO MOTOR C5" },
   { id: "chassis", label: "SOLO CHASIS" },
+];
+
+const GESTURE_MANUAL_CARDS = [
+  {
+    id: "pinch1",
+    title: "02 // PINZA CON 1 MANO",
+    tag: "MOVER / TRASLACIÓN XZ",
+    description:
+      "Junta pulgar e índice (gesto OK manteniendo los demás dedos levantados) para arrastrar el monoplaza y el motor FIA C5; al soltar, el conjunto se desliza y frena.",
+    icon: (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="9.5" cy="11.5" r="3.5" stroke="currentColor" strokeWidth="1.5" />
+        <circle cx="9.5" cy="11.5" r="1.2" fill="#357f46" />
+        <path
+          d="M13 10.5L15.5 4.5M14.5 12L18 6M15 14L19.5 9.5M9.5 15C9.5 18.5 11.8 20.5 15 20.5"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="square"
+        />
+      </svg>
+    ),
+  },
+  {
+    id: "swipe1",
+    title: "03 // SWIPE HORIZONTAL (MANO ABIERTA RÁPIDA — ROTAR 90°)",
+    tag: "GIRO ±90°",
+    description:
+      "Desliza rápidamente una mano abierta hacia la derecha o la izquierda para rotar el monoplaza o el Banco Motor C5 en pasos fluidos de 90°.",
+    icon: (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M4 12H20M16 8L20 12L16 16M8 8L4 12L8 16"
+          stroke="#357f46"
+          strokeWidth="1.6"
+          strokeLinecap="square"
+        />
+        <line x1="12" y1="5" x2="12" y2="19" stroke="currentColor" strokeWidth="1.2" strokeDasharray="2 2" />
+      </svg>
+    ),
+  },
+  {
+    id: "pinch2",
+    title: "04 // DOBLE PINZA (2 MANOS)",
+    tag: "DESPIECE 0%–100%",
+    description:
+      "Haz pinza con ambas manos simultáneamente y sepáralas o júntalas para abrir o cerrar el despiece del chasis y la Unidad de Potencia.",
+    icon: (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="5.5" cy="12" r="2.6" stroke="currentColor" strokeWidth="1.5" />
+        <circle cx="18.5" cy="12" r="2.6" stroke="currentColor" strokeWidth="1.5" />
+        <line
+          x1="8.8"
+          y1="12"
+          x2="15.2"
+          y2="12"
+          stroke="#357f46"
+          strokeWidth="1.6"
+          strokeDasharray="2 2"
+        />
+        <path d="M10.2 9.8L8.2 12L10.2 14.2M13.8 9.8L15.8 12L13.8 14.2" stroke="#357f46" strokeWidth="1.4" />
+      </svg>
+    ),
+  },
+  {
+    id: "zoom2",
+    title: "05 // ZOOM (2 MANOS ABIERTAS)",
+    tag: "ACERCAR / ALEJAR CÁMARA",
+    description:
+      "Muestra ambas manos abiertas (4 o 5 dedos extendidos sin pinza): sepáralas para acercar el zoom macro al conjunto o júntalas para alejar la cámara.",
+    icon: (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M4.5 14.5V8.5M6.5 14V7M8.5 14.5V8.5M4.5 14.5C4.5 16.5 5.5 17.5 7 17.5H8.5"
+          stroke="currentColor"
+          strokeWidth="1.35"
+          strokeLinecap="square"
+        />
+        <path
+          d="M15.5 14.5V8.5M17.5 14V7M19.5 14.5V8.5M19.5 14.5C19.5 16.5 18.5 17.5 17 17.5H15.5"
+          stroke="currentColor"
+          strokeWidth="1.35"
+          strokeLinecap="square"
+        />
+        <line x1="9.8" y1="12" x2="14.2" y2="12" stroke="#357f46" strokeWidth="1.6" />
+        <circle cx="12" cy="12" r="1.4" fill="#357f46" />
+      </svg>
+    ),
+  },
+  {
+    id: "point1",
+    title: "06 // ÍNDICE + GATILLO PULGAR",
+    tag: "CURSOR + CLIC PULGAR",
+    description:
+      "Levanta el dedo índice para activar de inmediato el cursor sobre el modelo 3D y presiona el pulgar contra el índice (gatillo) para seleccionar la pieza.",
+    icon: (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <circle cx="10.5" cy="4.5" r="2.2" stroke="#357f46" strokeWidth="1.5" />
+        <path
+          d="M10.5 6.8V14.5M10.5 11.5H16.5V16.5C16.5 19 14.5 20.5 11.5 20.5H9.5C7 20.5 5.5 18.8 5.5 16.2V13.5L9.5 11.5"
+          stroke="currentColor"
+          strokeWidth="1.45"
+          strokeLinecap="square"
+        />
+        <circle cx="9.5" cy="11.5" r="1.5" fill="#357f46" />
+      </svg>
+    ),
+  },
+  {
+    id: "snap1",
+    title: "07 // CHASQUIDO (PULGAR + MEDIO)",
+    tag: "DESACOPLE / EXPLOSIÓN",
+    description:
+      "Junta pulgar y dedo medio y chasquea: desacopla o acopla al instante la pieza seleccionada ('Iron Man'), o alterna 0% ↔ 100% todo el conjunto si no hay selección.",
+    icon: (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M9 14L13 10M11.5 18.5C8.5 18.5 6.5 16.5 6.5 13.8V11.5L11 8.5"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="square"
+        />
+        <path
+          d="M14.5 4L13.5 7M18.5 5.5L16 7.8M20 9.8L17 10.2"
+          stroke="#357f46"
+          strokeWidth="1.6"
+          strokeLinecap="square"
+        />
+        <circle cx="14" cy="9.5" r="1.6" fill="#357f46" />
+      </svg>
+    ),
+  },
+  {
+    id: "thumbs1",
+    title: "08 // PULGAR ARRIBA / ABAJO (CAMBIAR MODO DE ENSAMBLAJE)",
+    tag: "AUTO+PU ↔ MOTOR C5 ↔ CHASIS",
+    description:
+      "Cierra los 4 dedos y sostén el pulgar arriba (0.25 s) para avanzar al siguiente modo de ensamblaje, o pulgar abajo para volver al modo anterior.",
+    icon: (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M9.5 10.5V5.5C9.5 4.4 10.4 3.5 11.5 3.5V10.5H17.5V17.5H8.5V10.5H9.5Z"
+          stroke="currentColor"
+          strokeWidth="1.4"
+          strokeLinecap="square"
+        />
+        <path d="M5 9.5V17.5" stroke="#357f46" strokeWidth="2" strokeLinecap="square" />
+        <path d="M19.5 7.5L21 9L19.5 10.5" stroke="#357f46" strokeWidth="1.4" />
+      </svg>
+    ),
+  },
 ];
 
 /**
@@ -349,6 +507,8 @@ export default function F1ExplodedViewer({
 }) {
   const mountRef = useRef(null);
   const tooltipRef = useRef(null);
+  const handCursorRef = useRef(null);
+  const handCursorArcRef = useRef(null);
   const fileInputRef = useRef(null);
 
   const engineRef = useRef({
@@ -367,6 +527,7 @@ export default function F1ExplodedViewer({
     mmScale: 0.001,
     carPresets: null,
     puPresets: null,
+    assemblyPivot: null,
     vehicleRoot: null,
     puRoot: null,
     guideLines: null,
@@ -382,6 +543,13 @@ export default function F1ExplodedViewer({
     autoCycle: false,
     cyclePhase: 0,
     autoOrbit: false,
+    handTrackingEnabled: false,
+    pivotVelocity: new THREE.Vector3(0, 0, 0),
+    targetPivotRotY: 0,
+    zoomTargetDist: null,
+    gestureAnchor: {
+      mode: "none",
+    },
     detachedSet: new Set(),
     hiddenSet: new Set(),
     selectedPartId: null,
@@ -395,6 +563,7 @@ export default function F1ExplodedViewer({
 
   // Model & loading state
   const [activeUrl, setActiveUrl] = useState(modelUrl);
+  const [sceneEpoch, setSceneEpoch] = useState(0);
   const [activeFileName, setActiveFileName] = useState("2026_redbull_rb22.glb");
   const [loading, setLoading] = useState(true);
   const [loadPercent, setLoadPercent] = useState(0);
@@ -423,6 +592,39 @@ export default function F1ExplodedViewer({
 
   const [autoCycle, setAutoCycle] = useState(false);
   const [autoOrbit, setAutoOrbit] = useState(false);
+  const [handTrackingEnabled, setHandTrackingEnabled] = useState(false);
+  const [showGestureManual, setShowGestureManual] = useState(false);
+  const hasAutoOpenedManualRef = useRef(false);
+
+  const { videoRef, overlayCanvasRef, handRef, gestureLabel } =
+    useHandTracking(handTrackingEnabled);
+
+  const handleToggleHandTracking = useCallback(() => {
+    setHandTrackingEnabled((prev) => {
+      const next = !prev;
+      if (next && !hasAutoOpenedManualRef.current) {
+        hasAutoOpenedManualRef.current = true;
+        setShowGestureManual(true);
+      }
+      return next;
+    });
+  }, []);
+
+  // Calibración visual en vivo: identifica qué tarjeta del manual coincide con gestureLabel
+  const activeGestureCardId = useMemo(() => {
+    if (!handTrackingEnabled || !gestureLabel) return null;
+    if (gestureLabel.includes("CHASQUIDO")) return "snap1";
+    if (gestureLabel.includes("SWIPE")) return "swipe1";
+    if (gestureLabel.includes("CLIC PULGAR") || gestureLabel.includes("APUNTANDO")) {
+      return "point1";
+    }
+    if (gestureLabel.includes("PULGAR")) return "thumbs1";
+    if (gestureLabel.includes("ZOOM")) return "zoom2";
+    if (gestureLabel.includes("2 MANOS")) return "pinch2";
+    if (gestureLabel.includes("PINZA (1M)")) return "pinch1";
+    if (gestureLabel.includes("ESPERA")) return "open";
+    return null;
+  }, [handTrackingEnabled, gestureLabel]);
 
   const [showGuides, setShowGuides] = useState(true);
   const [showDatumCage, setShowDatumCage] = useState(true);
@@ -509,6 +711,16 @@ export default function F1ExplodedViewer({
   useEffect(() => {
     engineRef.current.autoOrbit = autoOrbit;
   }, [autoOrbit]);
+
+  useEffect(() => {
+    engineRef.current.handTrackingEnabled = handTrackingEnabled;
+    if (!handTrackingEnabled) {
+      engineRef.current.gestureAnchor.mode = "none";
+      if (engineRef.current.controls) {
+        engineRef.current.controls.enabled = true;
+      }
+    }
+  }, [handTrackingEnabled]);
 
   useEffect(() => {
     engineRef.current.detachedSet = detachedIds;
@@ -632,14 +844,24 @@ export default function F1ExplodedViewer({
     const preset = presetBank?.[presetId];
     if (!preset) return;
     setActiveCamera(presetId);
-    state.camAnim.pos.copy(preset.pos);
-    state.camAnim.target.copy(preset.target);
+    if (state.assemblyPivot) {
+      state.assemblyPivot.updateMatrixWorld(true);
+      state.camAnim.pos.copy(preset.pos).applyMatrix4(state.assemblyPivot.matrixWorld);
+      state.camAnim.target.copy(preset.target).applyMatrix4(state.assemblyPivot.matrixWorld);
+    } else {
+      state.camAnim.pos.copy(preset.pos);
+      state.camAnim.target.copy(preset.target);
+    }
     state.camAnim.active = true;
   }, []);
 
   const focusOnPart = useCallback((part) => {
     const state = engineRef.current;
     if (!part || !state.camera || !state.controls) return;
+
+    if (state.assemblyPivot) {
+      state.assemblyPivot.updateMatrixWorld(true);
+    }
 
     const worldBox = new THREE.Box3().setFromObject(part.mesh);
     const pCenter = new THREE.Vector3();
@@ -657,6 +879,10 @@ export default function F1ExplodedViewer({
       refCenter.set(0, 0.35, 0);
     }
 
+    if (state.assemblyPivot) {
+      state.assemblyPivot.localToWorld(refCenter);
+    }
+
     const outDir = pCenter.clone().sub(refCenter);
     if (outDir.lengthSq() < 0.015) {
       outDir.set(-0.75, 0.52, 0.82);
@@ -671,6 +897,14 @@ export default function F1ExplodedViewer({
     state.camAnim.active = true;
     setActiveCamera("");
   }, []);
+
+  const focusOnPartRef = useRef(focusOnPart);
+  focusOnPartRef.current = focusOnPart;
+  const handDataRef = useRef(handRef);
+  handDataRef.current = handRef;
+  const togglePartDetachedRef = useRef(null);
+  const handleToggleMasterExplodeRef = useRef(null);
+  const handleSwitchAssemblyModeRef = useRef(null);
 
   // Switch between AUTO + MOTOR C5, BANCO MOTOR C5, and SOLO CHASIS
   const handleSwitchAssemblyMode = useCallback(
@@ -695,6 +929,8 @@ export default function F1ExplodedViewer({
     },
     [selectedPart, flyToPreset]
   );
+
+  handleSwitchAssemblyModeRef.current = handleSwitchAssemblyMode;
 
   // Initialize Three.js WebGL stage, studio lighting, controls & X-Ray-aware raycasting
   useEffect(() => {
@@ -791,6 +1027,12 @@ export default function F1ExplodedViewer({
     selectedBoxHelper.material.opacity = 0.95;
     scene.add(selectedBoxHelper);
 
+    // Master Pivot Group: mueve y rota solidariamente vehículo, motor FIA C5, vectores y jaulas metrológicas
+    const assemblyPivot = new THREE.Group();
+    assemblyPivot.name = "F1_MasterAssemblyPivot";
+    assemblyPivot.rotation.order = "YXZ";
+    scene.add(assemblyPivot);
+
     state.renderer = renderer;
     state.scene = scene;
     state.camera = camera;
@@ -799,9 +1041,14 @@ export default function F1ExplodedViewer({
     state.gridHelper = gridHelper;
     state.hoverBoxHelper = hoverBoxHelper;
     state.selectedBoxHelper = selectedBoxHelper;
+    state.assemblyPivot = assemblyPivot;
 
     const raycaster = new THREE.Raycaster();
     const pointerNDC = new THREE.Vector2(-999, -999);
+    const queuedPointerNDC = new THREE.Vector2();
+    const visibleMeshes = [];
+    const raycastHits = [];
+    const pendingPicks = [];
     let pointerInside = false;
     let isOrbitDragging = false;
     let downX = 0;
@@ -817,17 +1064,33 @@ export default function F1ExplodedViewer({
       return hits[0];
     };
 
-    const getVisibleHitPart = (clientX, clientY) => {
+    const queueMousePick = (e, type) => {
       const rect = renderer.domElement.getBoundingClientRect();
-      const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
-      const ny = -((clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera({ x: nx, y: ny }, camera);
-      const visibleMeshes = state.parts
-        .filter((p) => p.mesh.visible)
-        .map((p) => p.mesh);
-      const hits = raycaster.intersectObjects(visibleMeshes, false);
-      const best = pickBestHit(hits);
-      return best ? best.object?.userData?.partInfo || null : null;
+      pendingPicks.push({
+        type,
+        x: ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        y: -((e.clientY - rect.top) / rect.height) * 2 + 1,
+      });
+    };
+
+    const isObjectVisible = (object) => {
+      for (let current = object; current; current = current.parent) {
+        if (!current.visible) return false;
+      }
+      return true;
+    };
+
+    const getVisibleHit = (ndc, parts) => {
+      visibleMeshes.length = 0;
+      for (const part of parts) {
+        if (isObjectVisible(part.mesh)) visibleMeshes.push(part.mesh);
+      }
+      if (!visibleMeshes.length) return null;
+
+      raycaster.setFromCamera(ndc, camera);
+      raycastHits.length = 0;
+      raycaster.intersectObjects(visibleMeshes, false, raycastHits);
+      return pickBestHit(raycastHits);
     };
 
     const onPointerDown = (e) => {
@@ -861,25 +1124,17 @@ export default function F1ExplodedViewer({
     const onPointerUp = (e) => {
       const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
       if (dist < 6 && e.button === 0) {
-        const hitInfo = getVisibleHitPart(e.clientX, e.clientY);
-        if (hitInfo) {
-          setSelectedPartId(hitInfo.id);
-          setRightOpen(true);
-        } else {
-          setSelectedPartId(null);
-          setIsolateSelected(false);
-        }
+        queueMousePick(e, "mouse");
       }
       isOrbitDragging = false;
     };
 
     const onDoubleClick = (e) => {
-      const hitInfo = getVisibleHitPart(e.clientX, e.clientY);
-      if (hitInfo) {
-        setSelectedPartId(hitInfo.id);
-        setRightOpen(true);
-        focusOnPart(hitInfo);
-      }
+      queueMousePick(e, "doubleClick");
+    };
+
+    const onContextLost = (e) => {
+      e.preventDefault();
     };
 
     const onPointerLeave = () => {
@@ -896,6 +1151,9 @@ export default function F1ExplodedViewer({
     renderer.domElement.addEventListener("dblclick", onDoubleClick);
     renderer.domElement.addEventListener("pointerleave", onPointerLeave);
     renderer.domElement.addEventListener("wheel", onWheel, { passive: true });
+    renderer.domElement.addEventListener("webglcontextlost", onContextLost, false);
+
+    setSceneEpoch((n) => n + 1);
 
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -911,14 +1169,206 @@ export default function F1ExplodedViewer({
     resizeObserver.observe(containerEl);
 
     let animFrameId = 0;
+    let raycastFrame = 0;
     let lastSliderSync = 0;
     const tempWorldPos = new THREE.Vector3();
+    const tempCamDir = new THREE.Vector3();
+    const handPointerNDC = new THREE.Vector2();
 
     const animate = (now) => {
       animFrameId = requestAnimationFrame(animate);
 
+      // ==================== HAND GESTURE KINEMATICS (60 FPS, ZERO RE-RENDERS) ====================
+      const hand = handDataRef.current.current;
+
+      // Acción instantánea por Chasquido (Pulgar + Medio): desacople individual o explosión maestra 0% <-> 100%
+      if (state.handTrackingEnabled && hand.snapTriggered) {
+        hand.snapTriggered = false;
+        if (state.selectedPartId) {
+          togglePartDetachedRef.current?.(state.selectedPartId);
+        } else {
+          handleToggleMasterExplodeRef.current?.();
+        }
+      }
+
+      // Cambio cíclico de Modo de Ensamblaje con Pulgar Arriba / Pulgar Abajo
+      if (state.handTrackingEnabled && hand.thumbsUpTriggered) {
+        hand.thumbsUpTriggered = false;
+        const curIdx = ASSEMBLY_MODES.findIndex((m) => m.id === state.assemblyMode);
+        const nextIdx = ((curIdx >= 0 ? curIdx : 0) + 1) % ASSEMBLY_MODES.length;
+        handleSwitchAssemblyModeRef.current?.(ASSEMBLY_MODES[nextIdx].id);
+      } else if (state.handTrackingEnabled && hand.thumbsDownTriggered) {
+        hand.thumbsDownTriggered = false;
+        const curIdx = ASSEMBLY_MODES.findIndex((m) => m.id === state.assemblyMode);
+        const prevIdx =
+          ((curIdx >= 0 ? curIdx : 0) - 1 + ASSEMBLY_MODES.length) % ASSEMBLY_MODES.length;
+        handleSwitchAssemblyModeRef.current?.(ASSEMBLY_MODES[prevIdx].id);
+      }
+
+      // Rotación por pasos de 90° con Swipe Horizontal de mano abierta
+      if (state.handTrackingEnabled && hand.swipeDirection !== 0) {
+        state.targetPivotRotY += hand.swipeDirection * (Math.PI * 0.5);
+        hand.swipeDirection = 0;
+      }
+
+      const validHandCoords = Number.isFinite(hand.x) && Number.isFinite(hand.y);
+      let gestureMode = "none";
+      if (state.handTrackingEnabled && hand.detected) {
+        if (hand.twoHandActive) {
+          gestureMode = "pinch2";
+        } else if (hand.twoHandZoomActive) {
+          gestureMode = "zoom2";
+        } else if (validHandCoords && hand.isPinching) {
+          gestureMode = "pinch1";
+        } else if (hand.isPointing) {
+          gestureMode = "point1";
+        }
+      }
+
+      const hasActiveGesture = gestureMode !== "none";
+      controls.enabled = !hasActiveGesture;
+
+      if (hasActiveGesture && gestureMode !== "point1") {
+        state.camAnim.active = false;
+      }
+
+      // Consumir deltas incrementales acumulados desde el último frame de inferencia
+      let stepDX = Number.isFinite(hand.deltaX) ? hand.deltaX : 0;
+      let stepDY = Number.isFinite(hand.deltaY) ? hand.deltaY : 0;
+      let stepZoom = Number.isFinite(hand.zoomDelta) ? hand.zoomDelta : 0;
+      hand.deltaX = 0;
+      hand.deltaY = 0;
+      hand.spreadDelta = 0;
+      hand.zoomDelta = 0;
+
+      // Al iniciar o cambiar de gesto, descartar deltas previos para arrancar sin saltos
+      const prevGestureMode = state.gestureAnchor.mode;
+      if (gestureMode !== prevGestureMode) {
+        state.gestureAnchor.mode = gestureMode;
+        stepDX = 0;
+        stepDY = 0;
+        stepZoom = 0;
+
+        if (prevGestureMode === "point1" && !pointerInside && state.hoveredMesh) {
+          state.hoveredMesh = null;
+          hoverBoxHelper.visible = false;
+          setHoveredPartId(null);
+        }
+
+        if (gestureMode === "zoom2") {
+          state.zoomTargetDist = THREE.MathUtils.clamp(
+            camera.position.distanceTo(controls.target),
+            controls.minDistance,
+            controls.maxDistance
+          );
+        } else {
+          state.zoomTargetDist = null;
+        }
+
+        if (gestureMode === "pinch2" && state.autoCycle) {
+          state.autoCycle = false;
+          setAutoCycle(false);
+        }
+      }
+
+      if (gestureMode === "zoom2") {
+        // Zoom bimanual (2 manos abiertas): acercar al separar manos, alejar al juntarlas
+        tempCamDir.subVectors(camera.position, controls.target);
+        let currentDist = tempCamDir.length();
+        if (currentDist < 1e-4) {
+          tempCamDir.set(0, 0.35, 1);
+          currentDist = tempCamDir.length();
+        }
+        if (state.zoomTargetDist === null) {
+          state.zoomTargetDist = currentDist;
+        }
+
+        // Factor proporcional a la distancia actual para respuesta uniforme en macro y plano general
+        const zoomScale = Math.max(0.35, 1 - stepZoom * 2.65);
+        state.zoomTargetDist = THREE.MathUtils.clamp(
+          state.zoomTargetDist * zoomScale,
+          controls.minDistance,
+          controls.maxDistance
+        );
+
+        const nextDist = THREE.MathUtils.clamp(
+          THREE.MathUtils.lerp(currentDist, state.zoomTargetDist, 0.25),
+          controls.minDistance,
+          controls.maxDistance
+        );
+        tempCamDir.normalize().multiplyScalar(nextDist);
+        camera.position.copy(controls.target).add(tempCamDir);
+      } else if (gestureMode === "pinch1") {
+        // El factor de fricción conserva la distancia total del arrastre al integrar la inercia.
+        const impulseScale = 5.2 * (1 - PIVOT_TRANSLATION_DAMPING);
+        state.pivotVelocity.x -= stepDX * impulseScale;
+        state.pivotVelocity.z += stepDY * impulseScale;
+      } else if (gestureMode === "pinch2") {
+        // Pinza con 2 manos: Mapea twoHandSpread al porcentaje de despiece (sync React cada ~80 ms)
+        const rawSpread = Number.isFinite(hand.twoHandSpread) ? hand.twoHandSpread : 0;
+        const spread = THREE.MathUtils.clamp(rawSpread, 0, 1);
+        const pct = Math.round(spread * 100);
+        if (state.assemblyMode === "engine") {
+          state.puTargetProgress = spread;
+          if (now - lastSliderSync > 80) {
+            lastSliderSync = now;
+            setPuSliderValue(pct);
+          }
+        } else if (state.assemblyMode === "chassis") {
+          state.targetProgress = spread;
+          if (now - lastSliderSync > 80) {
+            lastSliderSync = now;
+            setSliderValue(pct);
+          }
+        } else {
+          state.targetProgress = spread;
+          if (state.linkPuExplode) {
+            state.puTargetProgress = spread;
+          }
+          if (now - lastSliderSync > 80) {
+            lastSliderSync = now;
+            setSliderValue(pct);
+            if (state.linkPuExplode) setPuSliderValue(pct);
+          }
+        }
+      }
+
+      if (state.assemblyPivot) {
+        const position = state.assemblyPivot.position;
+        position.add(state.pivotVelocity);
+        const clampedX = THREE.MathUtils.clamp(
+          position.x,
+          -PIVOT_POSITION_LIMIT,
+          PIVOT_POSITION_LIMIT
+        );
+        const clampedZ = THREE.MathUtils.clamp(
+          position.z,
+          -PIVOT_POSITION_LIMIT,
+          PIVOT_POSITION_LIMIT
+        );
+        if (clampedX !== position.x) state.pivotVelocity.x = 0;
+        if (clampedZ !== position.z) state.pivotVelocity.z = 0;
+        position.x = clampedX;
+        position.z = clampedZ;
+        position.y = Math.max(0, position.y);
+        state.pivotVelocity.multiplyScalar(PIVOT_TRANSLATION_DAMPING);
+        if (state.pivotVelocity.lengthSq() < PIVOT_VELOCITY_EPSILON ** 2) {
+          state.pivotVelocity.set(0, 0, 0);
+        }
+
+        const nextRotY = THREE.MathUtils.lerp(
+          state.assemblyPivot.rotation.y,
+          state.targetPivotRotY,
+          PIVOT_ROTATION_LERP
+        );
+        state.assemblyPivot.rotation.y =
+          Math.abs(state.targetPivotRotY - nextRotY) < PIVOT_VELOCITY_EPSILON
+            ? state.targetPivotRotY
+            : nextRotY;
+      }
+
       // Automatic sinusoidal assembly/disassembly cycle
-      if (state.autoCycle) {
+      if (state.autoCycle && gestureMode !== "pinch2") {
         state.cyclePhase += 0.011;
         const wave = (1 - Math.cos(state.cyclePhase)) * 0.5;
         if (state.assemblyMode === "engine") {
@@ -951,7 +1401,7 @@ export default function F1ExplodedViewer({
       const diffCar = Math.abs(state.targetProgress - state.currentProgress);
       state.currentProgress =
         diffCar > 0.0002
-          ? THREE.MathUtils.lerp(state.currentProgress, state.targetProgress, 0.085)
+          ? THREE.MathUtils.lerp(state.currentProgress, state.targetProgress, 0.24)
           : state.targetProgress;
 
       const diffPu = Math.abs(state.puTargetProgress - state.puCurrentProgress);
@@ -997,7 +1447,7 @@ export default function F1ExplodedViewer({
           const curPartT = p.currentT ?? 0;
           const nextPartT =
             Math.abs(targetPartT - curPartT) > 0.0002
-              ? THREE.MathUtils.lerp(curPartT, targetPartT, 0.095)
+              ? THREE.MathUtils.lerp(curPartT, targetPartT, 0.28)
               : targetPartT;
           p.currentT = nextPartT;
           if (nextPartT > maxLocalT) maxLocalT = nextPartT;
@@ -1028,15 +1478,23 @@ export default function F1ExplodedViewer({
             ny,
             p.originalPos.z + dz * nextPartT * multZ
           );
+        }
 
-          if (guideAttr) {
-            p.mesh.getWorldPosition(tempWorldPos);
-            guideAttr.setXYZ(i * 2, p.worldOrigin.x, p.worldOrigin.y, p.worldOrigin.z);
-            guideAttr.setXYZ(i * 2 + 1, tempWorldPos.x, tempWorldPos.y, tempWorldPos.z);
-          }
+        if (state.assemblyPivot) {
+          state.assemblyPivot.updateMatrixWorld(true);
         }
 
         if (guideAttr) {
+          for (let i = 0; i < parts.length; i++) {
+            const p = parts[i];
+            if (!p.mesh.visible) continue;
+            p.mesh.getWorldPosition(tempWorldPos);
+            if (state.assemblyPivot) {
+              state.assemblyPivot.worldToLocal(tempWorldPos);
+            }
+            guideAttr.setXYZ(i * 2, p.worldOrigin.x, p.worldOrigin.y, p.worldOrigin.z);
+            guideAttr.setXYZ(i * 2 + 1, tempWorldPos.x, tempWorldPos.y, tempWorldPos.z);
+          }
           guideAttr.needsUpdate = true;
           state.guideLines.material.opacity = Math.min(0.72, maxLocalT * 0.65);
         }
@@ -1049,33 +1507,116 @@ export default function F1ExplodedViewer({
         }
       }
 
-      // Interactive X-Ray-aware pointer raycasting
-      if (pointerInside && !isOrbitDragging && parts.length > 0) {
-        raycaster.setFromCamera(pointerNDC, camera);
-        const visibleMeshes = parts.filter((p) => p.mesh.visible).map((p) => p.mesh);
-        const hits = raycaster.intersectObjects(visibleMeshes, false);
-        const best = pickBestHit(hits);
-        const hitMesh = best ? best.object : null;
+      // Interactive X-Ray-aware pointer & hand-pointing raycasting
+      if (gestureMode === "point1") {
+        const normX =
+          1 -
+          THREE.MathUtils.clamp(
+            Number.isFinite(hand.pointerX) ? hand.pointerX : 0.5,
+            0,
+            1
+          );
+        const normY = THREE.MathUtils.clamp(
+          Number.isFinite(hand.pointerY) ? hand.pointerY : 0.5,
+          0,
+          1
+        );
+        const canvasW = renderer.domElement.clientWidth || containerEl.clientWidth || 1;
+        const canvasH = renderer.domElement.clientHeight || containerEl.clientHeight || 1;
+        const px = normX * canvasW;
+        const py = normY * canvasH;
 
-        if (hitMesh !== state.hoveredMesh) {
-          state.hoveredMesh = hitMesh;
-          const info = hitMesh?.userData?.partInfo || null;
-          if (hitMesh && info) {
-            hoverBoxHelper.box.setFromObject(hitMesh);
-            hoverBoxHelper.visible = info.id !== state.selectedPartId;
-            renderer.domElement.style.cursor = "pointer";
-            setHoveredPartId(info.id);
+        if (handCursorRef.current) {
+          handCursorRef.current.style.opacity = "1";
+          handCursorRef.current.style.transform = `translate3d(${px - 20}px, ${
+            py - 20
+          }px, 0)`;
+        }
+        if (handCursorArcRef.current) {
+          handCursorArcRef.current.style.strokeDashoffset = "0";
+        }
+        if (tooltipRef.current) {
+          const tx = Math.min(px + 24, Math.max(12, canvasW - 310));
+          const ty = Math.max(py - 22, 54);
+          tooltipRef.current.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+        }
+
+        handPointerNDC.set(normX * 2 - 1, -(normY * 2 - 1));
+
+        // Dispara la selección al presionar el gatillo Pulgar–Índice
+        if (hand.selectTriggered) {
+          hand.selectTriggered = false;
+          pendingPicks.push({ type: "hand", x: handPointerNDC.x, y: handPointerNDC.y });
+        }
+      } else {
+        if (handCursorRef.current && handCursorRef.current.style.opacity !== "0") {
+          handCursorRef.current.style.opacity = "0";
+        }
+        hand.selectTriggered = false;
+      }
+      raycastFrame = 1 - raycastFrame;
+      if (raycastFrame === 0) {
+        const pendingPick = pendingPicks.shift();
+        let pickNDC = null;
+        let handHover = false;
+        if (pendingPick) {
+          queuedPointerNDC.set(pendingPick.x, pendingPick.y);
+          pickNDC = queuedPointerNDC;
+        } else if (gestureMode === "point1" && parts.length > 0) {
+          pickNDC = handPointerNDC;
+          handHover = true;
+        } else if (pointerInside && !isOrbitDragging && !hasActiveGesture && parts.length > 0) {
+          pickNDC = pointerNDC;
+        }
+
+        if (pickNDC) {
+          const best = getVisibleHit(pickNDC, parts);
+          const hitMesh = best ? best.object : null;
+          const hitInfo = hitMesh?.userData?.partInfo || null;
+
+          if (pendingPick) {
+            if (pendingPick.type === "doubleClick") {
+              if (hitInfo) {
+                setSelectedPartId(hitInfo.id);
+                setRightOpen(true);
+                focusOnPartRef.current?.(hitInfo);
+              }
+            } else if (hitInfo) {
+              const wasAlreadySelected = state.selectedPartId === hitInfo.id;
+              setSelectedPartId(hitInfo.id);
+              setRightOpen(true);
+              if (pendingPick.type === "hand" && wasAlreadySelected) {
+                focusOnPartRef.current?.(hitInfo);
+              }
+            } else {
+              setSelectedPartId(null);
+              setIsolateSelected(false);
+            }
           } else {
-            hoverBoxHelper.visible = false;
-            renderer.domElement.style.cursor = "grab";
-            setHoveredPartId(null);
+            if (hitMesh !== state.hoveredMesh) {
+              state.hoveredMesh = hitMesh;
+              setHoveredPartId(hitInfo?.id || null);
+            }
+            hoverBoxHelper.visible = !!hitInfo && hitInfo.id !== state.selectedPartId;
+            if (!handHover) {
+              renderer.domElement.style.cursor = hitInfo ? "pointer" : "grab";
+            }
           }
-        } else if (hitMesh) {
-          hoverBoxHelper.box.setFromObject(hitMesh);
         }
       }
 
-      controls.autoRotate = state.autoOrbit && !state.hoveredMesh && !state.camAnim.active;
+      if (state.hoveredMesh) {
+        if (!isObjectVisible(state.hoveredMesh)) {
+          state.hoveredMesh = null;
+          hoverBoxHelper.visible = false;
+          setHoveredPartId(null);
+        } else if (hoverBoxHelper.visible) {
+          hoverBoxHelper.box.setFromObject(state.hoveredMesh);
+        }
+      }
+
+      controls.autoRotate =
+        state.autoOrbit && !hasActiveGesture && !state.hoveredMesh && !state.camAnim.active;
       controls.autoRotateSpeed = 0.65;
       controls.update();
       renderer.render(scene, camera);
@@ -1092,6 +1633,7 @@ export default function F1ExplodedViewer({
       renderer.domElement.removeEventListener("dblclick", onDoubleClick);
       renderer.domElement.removeEventListener("pointerleave", onPointerLeave);
       renderer.domElement.removeEventListener("wheel", onWheel);
+      renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
       controls.dispose();
       envRT.dispose();
       pmremGenerator.dispose();
@@ -1099,8 +1641,11 @@ export default function F1ExplodedViewer({
       if (renderer.domElement.parentNode === containerEl) {
         containerEl.removeChild(renderer.domElement);
       }
+      state.assemblyPivot = null;
+      state.scene = null;
+      state.renderer = null;
     };
-  }, [focusOnPart]);
+  }, []);
 
   // Load .glb model and construct segmented vehicle + FIA 2026 C5 Power Unit
   useEffect(() => {
@@ -1119,30 +1664,40 @@ export default function F1ExplodedViewer({
     setHiddenIds(new Set());
 
     if (state.vehicleRoot) {
-      state.scene.remove(state.vehicleRoot);
+      state.vehicleRoot.parent?.remove(state.vehicleRoot);
       state.vehicleRoot = null;
     }
     if (state.puRoot) {
-      state.scene.remove(state.puRoot);
+      state.puRoot.parent?.remove(state.puRoot);
       state.puRoot = null;
     }
     if (state.guideLines) {
-      state.scene.remove(state.guideLines);
+      state.guideLines.parent?.remove(state.guideLines);
       state.guideLines.geometry.dispose();
       state.guideLines.material.dispose();
       state.guideLines = null;
     }
     if (state.carDatumCage) {
-      state.scene.remove(state.carDatumCage);
+      state.carDatumCage.parent?.remove(state.carDatumCage);
       state.carDatumCage.geometry.dispose();
       state.carDatumCage.material.dispose();
       state.carDatumCage = null;
     }
     if (state.puDatumCage) {
-      state.scene.remove(state.puDatumCage);
+      state.puDatumCage.parent?.remove(state.puDatumCage);
       state.puDatumCage.geometry.dispose();
       state.puDatumCage.material.dispose();
       state.puDatumCage = null;
+    }
+
+    state.pivotVelocity.set(0, 0, 0);
+    state.targetPivotRotY = 0;
+    state.zoomTargetDist = null;
+    state.gestureAnchor.mode = "none";
+    if (state.assemblyPivot) {
+      state.assemblyPivot.position.set(0, 0, 0);
+      state.assemblyPivot.rotation.set(0, 0, 0);
+      state.assemblyPivot.updateMatrixWorld(true);
     }
 
     state.parts = [];
@@ -1184,8 +1739,9 @@ export default function F1ExplodedViewer({
           state.mmScale = puResult.mmScale;
           state.orient = carResult.orient;
 
-          state.scene.add(carResult.container);
-          state.scene.add(puResult.container);
+          const pivotGroup = state.assemblyPivot || state.scene;
+          pivotGroup.add(carResult.container);
+          pivotGroup.add(puResult.container);
 
           // Operational green (#357f46) vector leader lines for both Car & Power Unit
           const linePositions = new Float32Array(allParts.length * 6);
@@ -1200,7 +1756,7 @@ export default function F1ExplodedViewer({
           const guideLines = new THREE.LineSegments(lineGeo, lineMat);
           guideLines.frustumCulled = false;
           guideLines.visible = showGuides;
-          state.scene.add(guideLines);
+          pivotGroup.add(guideLines);
           state.guideLines = guideLines;
 
           // Floor metrology datum cages (Car & Dedicated PU Bench)
@@ -1211,7 +1767,7 @@ export default function F1ExplodedViewer({
             stageTheme === "light"
           );
           carDatumCage.visible = showDatumCage && state.assemblyMode !== "engine";
-          state.scene.add(carDatumCage);
+          pivotGroup.add(carDatumCage);
           state.carDatumCage = carDatumCage;
 
           const puDatumCage = createFloorDatumCage(
@@ -1220,7 +1776,7 @@ export default function F1ExplodedViewer({
             stageTheme === "light"
           );
           puDatumCage.visible = showDatumCage && state.assemblyMode === "engine";
-          state.scene.add(puDatumCage);
+          pivotGroup.add(puDatumCage);
           state.puDatumCage = puDatumCage;
 
           // Camera presets for Car & PU Bench
@@ -1304,7 +1860,7 @@ export default function F1ExplodedViewer({
     return () => {
       cancelled = true;
     };
-  }, [activeUrl]);
+  }, [activeUrl, sceneEpoch]);
 
   // Explosion Handlers
   const setMasterExplode = useCallback(
@@ -1352,6 +1908,9 @@ export default function F1ExplodedViewer({
     });
   }, []);
 
+  handleToggleMasterExplodeRef.current = handleToggleMasterExplode;
+  togglePartDetachedRef.current = togglePartDetached;
+
   const togglePartHidden = useCallback((partId, e) => {
     if (e) e.stopPropagation();
     setHiddenIds((prev) => {
@@ -1398,12 +1957,22 @@ export default function F1ExplodedViewer({
   }, []);
 
   const handleResetAll = useCallback(() => {
+    const state = engineRef.current;
     setAutoCycle(false);
     setAutoOrbit(false);
     setSliderValue(0);
     setPuSliderValue(0);
-    engineRef.current.targetProgress = 0;
-    engineRef.current.puTargetProgress = 0;
+    state.targetProgress = 0;
+    state.puTargetProgress = 0;
+    state.pivotVelocity.set(0, 0, 0);
+    state.targetPivotRotY = 0;
+    state.zoomTargetDist = null;
+    state.gestureAnchor.mode = "none";
+    if (state.assemblyPivot) {
+      state.assemblyPivot.position.set(0, 0, 0);
+      state.assemblyPivot.rotation.set(0, 0, 0);
+      state.assemblyPivot.updateMatrixWorld(true);
+    }
     setDetachedIds(new Set());
     setHiddenIds(new Set());
     setSelectedPartId(null);
@@ -1537,6 +2106,38 @@ export default function F1ExplodedViewer({
 
         {/* Right Stage & Workspace Actions */}
         <div className="rb-header-actions">
+          <div className="rb-header-cam-group">
+            <button
+              type="button"
+              className="rb-btn-outline-dark"
+              onClick={handleToggleHandTracking}
+              style={
+                handTrackingEnabled
+                  ? {
+                      borderColor: "#357f46",
+                      background: "rgba(53, 127, 70, 0.24)",
+                      color: "#ffffff",
+                    }
+                  : undefined
+              }
+              title={
+                handTrackingEnabled
+                  ? "Detener cámara web y desactivar detección de manos"
+                  : "Activar cámara web para detección de gestos de manos"
+              }
+            >
+              {handTrackingEnabled ? "● DETENER CÁMARA" : "CÁMARA MANOS"}
+            </button>
+            <button
+              type="button"
+              className={`rb-guide-trigger ${showGestureManual ? "is-active" : ""}`}
+              onClick={() => setShowGestureManual((v) => !v)}
+              title="Abrir o cerrar Manual de Control por Gestos (?)"
+              aria-expanded={showGestureManual}
+            >
+              GUÍA GESTOS (?)
+            </button>
+          </div>
           <button
             type="button"
             className="rb-btn-outline-dark"
@@ -1547,7 +2148,7 @@ export default function F1ExplodedViewer({
           </button>
           <button
             type="button"
-            className="rb-btn-outline-dark"
+            className="rb-btn-outline-dark rb-hide-mobile"
             onClick={() => fileInputRef.current?.click()}
           >
             .GLB
@@ -2229,6 +2830,55 @@ export default function F1ExplodedViewer({
           </div>
         </aside>
 
+        {/* ==================== HAND POINTING 3D CURSOR RING ==================== */}
+        <div
+          ref={handCursorRef}
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            width: "40px",
+            height: "40px",
+            zIndex: 31,
+            pointerEvents: "none",
+            opacity: 0,
+            transition: "opacity 0.12s ease",
+            willChange: "transform, opacity",
+          }}
+        >
+          <svg width="40" height="40" viewBox="0 0 40 40" fill="none">
+            <circle
+              cx="20"
+              cy="20"
+              r={CURSOR_RING_RADIUS}
+              stroke="rgba(255, 255, 255, 0.24)"
+              strokeWidth="2"
+            />
+            <circle
+              ref={handCursorArcRef}
+              cx="20"
+              cy="20"
+              r={CURSOR_RING_RADIUS}
+              stroke="#357f46"
+              strokeWidth="2.8"
+              strokeLinecap="butt"
+              strokeDasharray={CURSOR_RING_CIRCUMFERENCE}
+              strokeDashoffset="0"
+              transform="rotate(-90 20 20)"
+            />
+            <circle
+              cx="20"
+              cy="20"
+              r="6.5"
+              fill="rgba(53, 127, 70, 0.2)"
+              stroke="#357f46"
+              strokeWidth="1.8"
+            />
+            <circle cx="20" cy="20" r="1.8" fill="#ffffff" />
+          </svg>
+        </div>
+
         {/* ==================== FLOATING RAYCASTER CURSOR TOOLTIP ==================== */}
         <div
           ref={tooltipRef}
@@ -2254,6 +2904,188 @@ export default function F1ExplodedViewer({
             </>
           )}
         </div>
+
+        {/* ==================== INTERACTIVE GESTURE CALIBRATION MANUAL ==================== */}
+        {showGestureManual && (
+          <section
+            className="rb-gesture-manual"
+            role="dialog"
+            aria-label="Manual de Control por Gestos"
+          >
+            <div className="rb-gm-header">
+              <div className="rb-gm-title-row">
+                <span className="rb-gm-title">
+                  <i className="rb-green-dot" />
+                  MANUAL DE CONTROL POR GESTOS // VISIÓN ARTIFICIAL
+                </span>
+                <button
+                  type="button"
+                  className="rb-gm-close-icon"
+                  onClick={() => setShowGestureManual(false)}
+                  aria-label="Cerrar manual de gestos"
+                >
+                  ✕
+                </button>
+              </div>
+              <div className="rb-gm-tip-bar">
+                <span>Coloca la palma a 40–70 cm de la cámara con luz frontal</span>
+                <span className={`rb-gm-live-pill ${handTrackingEnabled ? "is-live" : ""}`}>
+                  {handTrackingEnabled ? "● CALIBRACIÓN ACTIVA" : "CÁMARA OFF"}
+                </span>
+              </div>
+            </div>
+
+            <div className="rb-gm-cards">
+              {GESTURE_MANUAL_CARDS.map((card) => {
+                const isDetected = activeGestureCardId === card.id;
+                return (
+                  <div
+                    key={card.id}
+                    className={`rb-gm-card ${isDetected ? "is-detected" : ""}`}
+                  >
+                    <div className="rb-gm-icon-box">{card.icon}</div>
+                    <div className="rb-gm-card-body">
+                      <div className="rb-gm-card-head">
+                        <strong className="rb-gm-card-title">{card.title}</strong>
+                        <span className="rb-gm-card-tag">
+                          {isDetected ? `● ${card.tag}` : card.tag}
+                        </span>
+                      </div>
+                      <p className="rb-gm-card-desc">{card.description}</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="rb-gm-footer">
+              <p className="rb-gm-note">
+                NOTA OPERATIVA: Los controles orbitales del mouse se pausan automáticamente
+                mientras un gesto está activo. El botón ORIGEN restablece la posición y rotación
+                del modelo.
+              </p>
+              <div className="rb-gm-actions">
+                {!handTrackingEnabled && (
+                  <button
+                    type="button"
+                    className="rb-gm-btn"
+                    onClick={() => setHandTrackingEnabled(true)}
+                  >
+                    ENCENDER CÁMARA
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="rb-gm-btn primary"
+                  onClick={() => setShowGestureManual(false)}
+                >
+                  ENTENDIDO / CERRAR
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ==================== HAND TRACKING MIRROR PREVIEW & GESTURE HUD ==================== */}
+        {handTrackingEnabled && (
+          <div className="rb-hand-hud">
+            <div className="rb-hand-hud-head">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <i className="rb-green-dot" />
+                VISIÓN GESTUAL IA
+              </span>
+              <div className="rb-hand-hud-actions">
+                <button
+                  type="button"
+                  className={`rb-hud-mini-btn ${showGestureManual ? "is-active" : ""}`}
+                  onClick={() => setShowGestureManual((v) => !v)}
+                  title="Abrir o cerrar Guía de Gestos (?)"
+                >
+                  GUÍA (?)
+                </button>
+                <button
+                  type="button"
+                  className="rb-hud-mini-btn"
+                  onClick={() => setHandTrackingEnabled(false)}
+                  title="Detener cámara y cerrar seguimiento de manos"
+                >
+                  ✕ DETENER
+                </button>
+              </div>
+            </div>
+
+            <div
+              style={{
+                position: "relative",
+                width: "100%",
+                aspectRatio: "4 / 3",
+                background: "#050505",
+                overflow: "hidden",
+                borderBottom: "1px solid var(--ui-rule)",
+              }}
+            >
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "cover",
+                  transform: "scaleX(-1)",
+                  display: "block",
+                }}
+              />
+              <canvas
+                ref={overlayCanvasRef}
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "cover",
+                  transform: "scaleX(-1)",
+                  pointerEvents: "none",
+                }}
+              />
+              <div
+                style={{
+                  position: "absolute",
+                  left: "6px",
+                  right: "6px",
+                  bottom: "6px",
+                  padding: "4px 7px",
+                  background: "rgba(0, 0, 0, 0.84)",
+                  border: "1px solid #357f46",
+                  borderLeft: "3px solid #357f46",
+                  fontFamily: "var(--font-mono)",
+                  fontSize: "9.5px",
+                  fontWeight: 700,
+                  color: "#ffffff",
+                  textTransform: "uppercase",
+                  letterSpacing: "0.02em",
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {gestureLabel}
+              </div>
+            </div>
+
+            <div className="rb-hand-hud-foot">
+              <span>40–70 CM · LUZ FRONTAL</span>
+              <button
+                type="button"
+                className="rb-inline-link"
+                onClick={() => setShowGestureManual((v) => !v)}
+              >
+                {showGestureManual ? "OCULTAR GUÍA" : "GUÍA GESTOS (?)"}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* ==================== LOADING & ERROR OVERLAYS ==================== */}
         {loading && (
@@ -2408,6 +3240,14 @@ export default function F1ExplodedViewer({
             </button>
             <button
               type="button"
+              className={`rb-tool-btn ${handTrackingEnabled ? "is-active" : ""}`}
+              onClick={handleToggleHandTracking}
+              title="Control por gestos de manos con cámara web (MediaPipe)"
+            >
+              {handTrackingEnabled ? "MANOS: ON" : "MANOS: OFF"}
+            </button>
+            <button
+              type="button"
               className={`rb-tool-btn ${autoOrbit ? "is-active" : ""}`}
               onClick={() => setAutoOrbit((v) => !v)}
               title="Rotación orbital continua de 360 grados"
@@ -2418,7 +3258,7 @@ export default function F1ExplodedViewer({
               type="button"
               className="rb-tool-btn"
               onClick={handleResetAll}
-              title="Restablecer cámara, ejes, piezas ocultas y despiece"
+              title="Restablecer ensamblaje, posición, cámara, ejes, piezas ocultas y despiece"
             >
               ORIGEN
             </button>
